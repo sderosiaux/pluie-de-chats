@@ -5,7 +5,7 @@ import { SkyScene, viewport } from './scene';
 import { playShot, playSound, setMusicEnabled, setMusicState, setSoundEnabled, unlockAudio } from './audio';
 import { earn, firstStop, loadout, openShop } from './shop';
 import { read, write } from './storage';
-import { button, clearHud, count, feedback, get, hideTip, showLosses, showTip, updateHud, updateWarnings } from './hud';
+import { button, clearHud, count, feedback, get, hideTip, novaTaught, showLosses, showTip, updateHud, updateOverlay } from './hud';
 
 const panel = get<HTMLDialogElement>('panel');
 const armory = get<HTMLDialogElement>('armory');
@@ -13,6 +13,7 @@ const music = button('music');
 const canvas = get<HTMLCanvasElement>('stage');
 const play = button('play'), action = button('action'), back = button('back');
 const full = button('full'), sound = button('sound'), pause = button('pause');
+const shopFlight = button('shop-flight');
 const menu = get('menu'), flight = get('flight');
 const input: FlightInput = {};
 const keys = new Set<string>();
@@ -41,7 +42,9 @@ let accumulator = 0;
 let endDelay = 0;
 let slow = 0;
 let steered = false;
-let touch: { id: number; x: number; y: number; start: number; moved: boolean } | undefined;
+// Un seul doigt pilote. Tous peuvent déclencher la supernova d'un toucher bref.
+let pilot: { id: number; x: number; y: number; moved: boolean } | undefined;
+const touches = new Map<number, { x: number; y: number; start: number; still: boolean }>();
 
 function changeMode(next: Mode): void {
   mode = next;
@@ -71,13 +74,14 @@ function setSound(on: boolean): void {
 function switchScreen(inGame: boolean): void {
   menu.hidden = inGame;
   flight.hidden = !inGame;
-  pause.hidden = !inGame;
+  pause.hidden = shopFlight.hidden = !inGame;
   full.hidden = inGame || !document.fullscreenEnabled;
 }
 
 function resetInput(): void {
   keys.clear();
-  touch = undefined;
+  pilot = undefined;
+  touches.clear();
   input.dx = input.dy = 0;
   input.target = undefined;
   input.nova = false;
@@ -168,6 +172,7 @@ function start(): void {
   steered = false;
   accumulator = endDelay = slow = 0;
   updateHud(run);
+  updateOverlay(run);
   showTip();
   resume();
 }
@@ -225,13 +230,15 @@ function frame(now: number): void {
     for (const event of events) {
       scene.event(event);
       if (!reduced.matches && (event.type === 'bomb' || event.type === 'nova')) slow = .25;
+      // La première charge laisse le temps d'apprendre le geste.
+      if (event.type === 'ready' && !novaTaught()) slow = 2.5;
     }
     feedback(events);
     updateHud(s);
   }
   if (input.target || input.dx || input.dy) steered = true;
   if (steered || s.tick > TICK_HZ * 3) hideTip();
-  updateWarnings(s);
+  updateOverlay(s);
   scene.render(s, dt);
   if (!s.ended && steered && s.wave !== wave && firstStop()) return shop(s.wave);
   if (s.ended) {
@@ -248,42 +255,54 @@ function aim(e: PointerEvent): void {
 
 canvas.tabIndex = -1;
 canvas.addEventListener('pointerdown', e => {
-  if (mode !== 'playing' || !e.isPrimary || keys.size) return;
+  if (mode !== 'playing') return;
   canvas.setPointerCapture(e.pointerId);
-  if (e.pointerType === 'touch') {
-    touch = { id: e.pointerId, x: e.clientX, y: e.clientY, start: e.timeStamp, moved: false };
-    input.target = undefined;
-  } else aim(e);
+  if (e.pointerType === 'mouse') {
+    if (!keys.size) aim(e);
+    if (e.button === 0) input.nova = true;
+    return;
+  }
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY, start: e.timeStamp, still: true });
+  if (pilot || keys.size) return;
+  pilot = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  input.target = undefined;
 });
 canvas.addEventListener('pointermove', e => {
-  if (mode !== 'playing' || !run || !e.isPrimary || keys.size) return;
-  if (e.pointerType !== 'touch') return aim(e);
-  if (!touch || e.pointerId !== touch.id) return;
+  if (mode !== 'playing' || !run) return;
+  if (e.pointerType === 'mouse') {
+    if (!keys.size) aim(e);
+    return;
+  }
+  // Un doigt pressé tremble : le toucher tolère plus d'écart que le pilotage.
+  const contact = touches.get(e.pointerId);
+  if (contact && Math.hypot(e.clientX - contact.x, e.clientY - contact.y) > 12) contact.still = false;
+  if (pilot?.id !== e.pointerId || keys.size) return;
   // Le doigt peut repartir de n'importe où, même au bord de l'écran.
-  const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
-  if (!touch.moved && Math.hypot(dx, dy) < 4) return;
+  const dx = e.clientX - pilot.x, dy = e.clientY - pilot.y;
+  if (!pilot.moved && Math.hypot(dx, dy) < 4) return;
   const { unit } = viewport();
   const from = input.target ?? run.ship;
   input.target = clampTarget(run, from.x + dx * 1.3 / unit, from.y - dy * 1.15 / unit);
-  touch.moved = true;
-  touch.x = e.clientX;
-  touch.y = e.clientY;
+  pilot.moved = true;
+  pilot.x = e.clientX;
+  pilot.y = e.clientY;
 });
 canvas.addEventListener('pointerup', e => {
-  if (touch?.id !== e.pointerId) return;
-  if (!touch.moved && e.timeStamp - touch.start < 300 && !keys.size) aim(e);
-  touch = undefined;
+  const contact = touches.get(e.pointerId);
+  const steering = pilot?.id === e.pointerId ? pilot : undefined;
+  if (contact?.still && e.timeStamp - contact.start < 300) {
+    if (run?.charge === 100) input.nova = true;
+    else if (steering && !steering.moved && !keys.size) aim(e);
+  }
+  if (steering) pilot = undefined;
 });
 canvas.addEventListener('lostpointercapture', e => {
-  if (touch?.id === e.pointerId) {
-    touch = undefined;
+  touches.delete(e.pointerId);
+  if (pilot?.id === e.pointerId) {
+    pilot = undefined;
     input.target = undefined;
   }
 });
-button('nova').addEventListener('pointerdown', e => {
-  if (e.pointerType !== 'mouse') input.nova = true;
-});
-button('nova').onclick = () => { input.nova = true; };
 
 const directions = {
   left: ['ArrowLeft', 'a', 'q'], right: ['ArrowRight', 'd'],
@@ -331,7 +350,7 @@ window.addEventListener('resize', () => {
     resetInput();
     scene.resize();
     resizeFlight(run, viewport().width);
-    updateWarnings(run);
+    updateOverlay(run);
     scene.render(run, 0);
   }
 });
@@ -344,7 +363,7 @@ canvas.addEventListener('webglcontextlost', () => {
   action.textContent = 'Recharger';
 });
 document.addEventListener('click', e => {
-  if (e.target instanceof Element && e.target.closest('button:not(#sound):not(#music):not(#nova)')) {
+  if (e.target instanceof Element && e.target.closest('button:not(#sound):not(#music)')) {
     unlockAudio();
     playSound('click');
   }

@@ -41,7 +41,10 @@
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
+/* Le ciel dépasse de l'écran. Sans ces deux règles, il élargit la page sur mobile. */
+html { overflow: hidden; }
 body {
+  position: relative;
   height: 100dvh;
   overflow: hidden;
   background-color: var(--sky);
@@ -156,7 +159,7 @@ h1 img { width: 100%; aspect-ratio: 1706/922; }
 }
 .record svg { width: 1.78em; height: 1.78em; transform: rotate(-10deg); }
 .record div { display: grid; min-width: 2.5em; line-height: 1.06; gap: .12em; }
-.record strong, .counter, .status, #nova, #banner, #total, .stats b { font: 400 1em/1 var(--display); }
+.record strong, .counter, .status, #banner, #total, .stats b { font: 400 1em/1 var(--display); }
 .record span { font-weight: 1000; text-transform: uppercase; font-size: .56em; letter-spacing: .08em; }
 .controls { right: max(env(safe-area-inset-right), var(--edge)); display: flex; gap: clamp(10px, 1vw, 18px); }
 .round { width: var(--control); height: var(--control); }
@@ -296,37 +299,65 @@ h1 img { width: 100%; aspect-ratio: 1706/922; }
 .counter { top: var(--top); left: 50%; transform: translateX(-50%); font-size: clamp(36px, 6.4vmin, 72px); text-align: center; }
 .counter strong { font-weight: inherit; white-space: nowrap; }
 #combo { display: block; margin-top: .33em; font-size: .46em; color: var(--sun); white-space: nowrap; }
+/* Repose-doigt : rien d'utile ici, la main du joueur le cache. */
 .bottom {
   position: absolute;
   bottom: var(--bottom);
-  left: max(env(safe-area-inset-left), var(--edge));
-  right: max(env(safe-area-inset-right), var(--edge));
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  left: 0;
+  right: 0;
+  height: var(--control);
+  display: grid;
+  place-items: center;
 }
-#shop-flight { pointer-events: auto; }
+#shop-flight { position: relative; }
+#shop-flight [data-gear] { width: 74%; height: 74%; }
+#shop-flight .wallet {
+  position: absolute;
+  top: calc(100% - .6em);
+  left: 50%;
+  translate: -50%;
+  font-size: 13px;
+  padding: .1em .5em .1em .15em;
+  border: 2px solid var(--indigo);
+}
+#shop-flight .coin { width: 1.2em; height: 1.2em; }
 #shop-flight.affordable .wallet { background: linear-gradient(var(--cream), var(--sun)); }
 #shop-flight.affordable [data-gear] { filter: drop-shadow(0 0 5px var(--tangerine)); }
-#nova {
-  pointer-events: auto;
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  padding: .56em 1.1em .7em .76em;
-  font-size: clamp(16px, 2.35vmin, 24px);
-  --fill: 0%;
+#gauge { position: absolute; top: 0; left: 0; --fill: 0; --size: 96px; --nudge: 0px; }
+#gauge > svg {
+  position: absolute;
+  width: var(--size);
+  height: var(--size);
+  translate: -50% -50%;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
 }
-.charge {
-  z-index: -1;
-  position: absolute; inset: 0;
-  right: calc(100% - var(--fill));
-  transition: right var(--ease);
-  background: linear-gradient(var(--cream), var(--sun) 75%, var(--flare));
+.rim { stroke: var(--indigo); stroke-width: 9; }
+.track { stroke: var(--ice); stroke-width: 5; }
+.level { stroke: var(--tangerine); stroke-width: 5; stroke-dasharray: var(--fill) 200; transition: stroke-dasharray var(--ease); }
+.ready .level { stroke: var(--sun); }
+.ready > svg { filter: drop-shadow(0 0 5px var(--sun)); animation: charged .65s infinite alternate ease-in-out; }
+#call {
+  position: absolute;
+  top: calc(var(--size) * -.44);
+  translate: calc(-50% + var(--nudge)) -70%;
+  display: flex;
+  align-items: center;
+  gap: .25em;
+  padding: .32em .7em .42em .5em;
+  color: var(--indigo);
+  font: 400 clamp(17px, 2.4vmin, 24px)/1 var(--display);
+  white-space: nowrap;
+  background: linear-gradient(var(--cream), var(--sun) 70%, var(--flare));
+  border: 2px solid var(--white);
+  border-radius: 99px;
+  box-shadow: 0 0 0 2px var(--indigo), 0 3px 0 2px var(--indigo);
+  animation: pop .18s ease-out;
 }
-#nova svg { width: 1.25em; height: 1.25em; }
-#power { min-width: 3.3em; font-weight: 400; font-size: .84em; }
-#nova:enabled { animation: charged .65s infinite alternate ease-in-out; }
+#call svg { width: 1.2em; height: 1.2em; }
+#call.lesson svg { width: 1.6em; height: 1.6em; animation: press .55s infinite alternate ease-in-out; }
+@keyframes press { from { transform: translateY(-3px) scale(1.12); } to { transform: translateY(2px) scale(.9); } }
 #tip, #message {
   font-size: clamp(15px, 1.9vmin, 20px);
   max-width: 36em;
@@ -334,10 +365,6 @@ h1 img { width: 100%; aspect-ratio: 1706/922; }
   text-align: center;
 }
 #tip {
-  position: absolute;
-  bottom: calc(var(--bottom) + var(--control) + 1.4em);
-  left: 50%;
-  transform: translateX(-50%);
   white-space: nowrap;
   padding: .36em 1em;
   border-radius: 2em;
@@ -442,17 +469,13 @@ h2 { font: 400 clamp(27px, 4.2vmin, 38px)/1.08 var(--display); }
   .extras { margin-top: 3dvh; }
 }
 @media (max-width: 720px) {
-  #flight:not([hidden]) ~ .controls > :is(#sound, #music), #shop-flight > span:first-of-type { display: none; }
-  #shop-flight { gap: 0; padding-right: .2em; }
-  #nova { font-size: 15px; padding: .5em .8em .6em .55em; gap: .3em; }
+  #flight:not([hidden]) ~ .controls > :is(#sound, #music) { display: none; }
   .stats { font-size: 13px; }
   .stats b { font-size: 23px; }
   .counter { font-size: clamp(25px, 7.5vw, 36px); white-space: nowrap; }
   #tip { font-size: 14px; }
 }
 @media (max-width: 370px) {
-  #shop-flight [data-gear] { width: 1.85em; }
-  #nova { font-size: 14px; }
   .record { font-size: 15px; padding-right: .55em; }
   #heading { font-size: 23px; }
   .sheet { padding: 17px 14px; gap: 12px; }
@@ -466,7 +489,6 @@ h2 { font: 400 clamp(27px, 4.2vmin, 38px)/1.08 var(--display); }
   #loss { top: calc(100% + 6px); font-size: 13px; }
   #shop-panel { font-size: 15px; }
   #earnings { font-size: 16px; margin-bottom: .45em; }
-  #tip { bottom: var(--bottom); }
   .controls { gap: 8px; }
 }
 @media (max-height: 640px) and (orientation: portrait) {

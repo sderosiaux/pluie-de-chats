@@ -1,12 +1,17 @@
 import { TICK_HZ } from '../sim/constants';
 import { EXIT, type DamageCause, type Flight, type FlightEvent } from '../sim/flight';
 import { playSound } from './audio';
+import { read, write } from './storage';
 import { viewport } from './scene';
 
 export const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 export const button = (id: string) => get<HTMLButtonElement>(id);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const bonus = button('nova');
+const gauge = get('gauge'), call = get('call');
+const NOVA = 'pluie-de-chats:nova';
+let taught = read(NOVA) === '1';
+let callWidth = 0;
+export const novaTaught = () => taught;
 const score = get('score'), combo = get('combo'), tip = get('tip');
 const points = get('points'), banner = get('banner');
 const hearts = get('lives');
@@ -40,9 +45,24 @@ export function showLosses(causes: DamageCause[]): void {
   }).join(' · ');
 }
 
+export function updateOverlay(s: Flight): void {
+  updateWarnings(s);
+  updateGauge(s);
+}
+
+function updateGauge(s: Flight): void {
+  const { w, centerY, unit } = viewport();
+  const x = w / 2 + s.ship.x * unit;
+  gauge.style.transform = `translate(${x}px, ${centerY - s.ship.y * unit}px)`;
+  gauge.style.setProperty('--size', Math.max(96, 4.8 * unit) + 'px');
+  // Au bord de l'écran, l'appel se décale pour rester lisible en entier.
+  const half = callWidth / 2 + 8;
+  gauge.style.setProperty('--nudge', Math.max(half, Math.min(w - half, x)) - x + 'px');
+}
+
 // L'alerte suit la chute, y compris après une rotation. La protection et les
 // pauses suivent l'horloge du vol, sans minuteur indépendant dans l'interface.
-export function updateWarnings(s: Flight): void {
+function updateWarnings(s: Flight): void {
   if (!s.invulnerable && !loss.hidden) loss.hidden = true;
   const { w, centerY, unit } = viewport();
   let shown = 0;
@@ -108,6 +128,10 @@ export function feedback(events: FlightEvent[]): void {
     points.replaceChildren();
     announce((boss ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
     playSound('nova');
+    if (!taught) {
+      taught = true;
+      write(NOVA, '1');
+    }
   }
   for (const e of events) {
     switch (e.type) {
@@ -149,15 +173,21 @@ export function updateHud(s: Flight): void {
   Array.from(hearts.children).forEach((heart, i) => heart.classList.toggle('lost', i >= s.lives));
   combo.hidden = s.combo < 2;
   combo.textContent = `Série ${s.combo}` + (s.multiplier > 1 ? ` · ×${s.multiplier}` : '');
-  bonus.style.setProperty('--fill', s.charge + '%');
-  bonus.disabled = s.charge < 100 || s.ended;
-  const power = bonus.disabled ? s.charge + ' %' : touch.matches ? 'GO !' : 'Espace';
-  get('power').textContent = power;
-  bonus.setAttribute('aria-label', 'Supernova ' + power);
+  gauge.style.setProperty('--fill', String(s.charge));
+  gauge.setAttribute('aria-valuenow', String(s.charge));
+  const ready = s.charge === 100 && !s.ended;
+  gauge.classList.toggle('ready', ready);
+  if (call.hidden !== ready) return;
+  call.hidden = !ready;
+  const lesson = !taught && touch.matches;
+  call.classList.toggle('lesson', lesson);
+  call.querySelector('use')!.setAttribute('href', lesson ? '#finger' : '#bolt');
+  call.querySelector('span')!.textContent = taught ? 'NOVA !' : lesson ? 'Touche l’écran !' : 'Clique ou Espace !';
+  callWidth = call.offsetWidth;
 }
 
 export function showTip(): void {
-  tip.textContent = touch.matches ? 'Glisse pour piloter · Tir auto' : 'Souris ou flèches · Tir automatique';
+  tip.textContent = touch.matches ? 'Glisse ici, sous le chat · Tir auto' : 'Souris ou flèches · Tir automatique';
 }
 export function hideTip(): void {
   if (tip.firstChild) tip.textContent = '';

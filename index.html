@@ -62,6 +62,10 @@
       <symbol id="shrink" viewBox="0 0 24 24"><path class="lines" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/></symbol>
       <symbol id="triangle" viewBox="0 0 24 24"><path fill="currentColor" d="M5 4q0-3.5 3-2L22 10q2.9 2 0 4L8 22q-3 1.5-3-2Z"/></symbol>
       <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 1 3 14h7l-1 9 12-14h-8l3-8Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="url(#gold)"/></symbol>
+      <symbol id="finger" viewBox="0 0 24 24">
+        <path d="M9 22 4.4 16.2a1.7 1.7 0 0 1 2.6-2.2l2 1.9V7a1.8 1.8 0 0 1 3.6 0v5.2l5 1.1q2.4.6 2 3L18.6 22Z" fill="#fff" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M6 7.2a4.8 4.8 0 1 1 9.6 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      </symbol>
     </defs>
   </svg>
 
@@ -89,7 +93,7 @@
   </main>
 
   <section id="flight" hidden aria-label="Vol de sauvetage">
-    <canvas id="stage" aria-label="Pilote avec les flèches, la souris ou le doigt. Espace déclenche la supernova."></canvas>
+    <canvas id="stage" aria-label="Pilote avec les flèches, la souris ou le doigt. Un toucher bref, un clic ou Espace déclenche la supernova."></canvas>
     <div id="hud">
       <div class="status">
         <div id="lives" role="img" aria-label="3 vies">
@@ -105,21 +109,18 @@
         <strong id="score">0</strong>
         <span id="combo" hidden></span>
       </div>
+      <div id="gauge" role="meter" aria-label="Supernova" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <svg viewBox="-50 -50 100 100" aria-hidden="true">
+          <path class="rim" d="M-36-25.2A44 44 0 0 1 36-25.2"/>
+          <path class="track" d="M-36-25.2A44 44 0 0 1 36-25.2"/>
+          <path class="level" pathLength="100" d="M-36-25.2A44 44 0 0 1 36-25.2"/>
+        </svg>
+        <b id="call" aria-hidden="true" hidden><svg><use href="#bolt"/></svg><span></span></b>
+      </div>
       <div id="points" aria-hidden="true"></div>
       <div id="warnings" aria-hidden="true"></div>
       <div id="banner" role="status"></div>
-      <span id="tip"></span>
-      <div class="bottom">
-        <button class="enamel shop-link" id="shop-flight" title="Armurerie (B)">
-          <img data-gear alt=""><span>Armurerie</span>
-          <span class="wallet"><svg class="coin" aria-hidden="true"><use href="#coin"/></svg><b data-wallet>0</b></span>
-        </button>
-        <button id="nova" disabled aria-label="Supernova" class="enamel">
-          <i class="charge"></i>
-          <svg aria-hidden="true"><use href="#bolt"/></svg>
-          <span>Supernova</span><b id="power">0 %</b>
-        </button>
-      </div>
+      <div class="bottom"><span id="tip"></span></div>
     </div>
   </section>
 
@@ -133,6 +134,10 @@
     <button id="full" class="round enamel" aria-label="Plein écran" title="Plein écran" hidden>
       <svg aria-hidden="true"><use href="#expand"/></svg>
     </button>
+    <button id="shop-flight" class="round enamel" title="Armurerie (B)" hidden>
+      <img data-gear alt="">
+      <span class="wallet"><svg class="coin" aria-hidden="true"><use href="#coin"/></svg><b data-wallet>0</b></span>
+    </button>
     <button id="pause" class="round enamel" aria-label="Pause" title="Pause (Échap)" hidden>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="3" width="6" height="18" rx="2"/><rect x="14" y="3" width="6" height="18" rx="2"/></svg>
     </button>
@@ -143,10 +148,10 @@
       <h2 id="heading"></h2>
       <div id="pause-audio" hidden></div>
       <div id="rules" hidden>
-        <p><b>Pilote</b> au doigt, à la souris ou avec les flèches. Tu peux glisser où tu veux.</p>
+        <p><b>Pilote</b> au doigt, à la souris ou avec les flèches. Glisse sous le chat pour bien le voir.</p>
         <p><b>Tes tirs automatiques</b> sauvent les chatons et détruisent bombes et drones. Chaque chat manqué te coûte une vie.</p>
-        <p><b>Achète des armes</b> avec tes pièces. Touche ton canon en bas à gauche ou appuie sur B.</p>
-        <p><b>La supernova</b> sauve tous les chats à l’écran. Attrape les étoiles, puis touche la jauge pleine ou appuie sur Espace.</p>
+        <p><b>Achète des armes</b> avec tes pièces. Touche ton canon en haut à droite ou appuie sur B.</p>
+        <p><b>La supernova</b> sauve tous les chats à l’écran. Attrape les étoiles pour la charger. Quand « NOVA ! » s’affiche, touche brièvement l’écran, clique ou appuie sur Espace.</p>
       </div>
       <div id="results" hidden>
         <span id="personal-best">Nouveau record !</span>
