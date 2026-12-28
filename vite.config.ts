@@ -5,6 +5,14 @@ export default defineConfig({
   publicDir: 'public',
   base: './',
   build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.endsWith('/three.core.js')) return 'three-core';
+          if (id.endsWith('/three.module.js')) return 'three-webgl';
+        },
+      },
+    },
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,

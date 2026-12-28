@@ -1,0 +1,366 @@
+import { describe, expect, it } from 'vitest';
+import { TICK_HZ } from './constants';
+import { clampTarget, createFlight, drainFlightEvents, equip, EXIT, resizeFlight, stepFlight } from './flight';
+import type { Drone, Drop, Flight, FlightInput, Weapon } from './flight';
+
+function drop(kind: Drop['kind'], id = 1, x = 0, y = -6.5): Drop {
+  return { kind, id, variant: 0, x, y, vx: 0, vy: -5 };
+}
+
+function advance(s: Flight, ticks: number, input: FlightInput = {}): void {
+  for (let i = 0; i < ticks && !s.ended; i++) stepFlight(s, input);
+}
+
+describe('Pilotage', () => {
+  it('rejoint le pointeur sans téléportation et donne la priorité au clavier', () => {
+    const s = createFlight(20, 12);
+    const target = { x: 4, y: 3 };
+    stepFlight(s, { target });
+    expect(s.ship.x).toBeGreaterThan(0);
+    expect(s.ship.x).toBeLessThan(1);
+    advance(s, TICK_HZ, { target });
+    expect(s.ship).toEqual({ ...target, vx: 0, vy: 0 });
+    advance(s, 2 * TICK_HZ, { target, dx: -1, dy: 1 });
+    expect(s.ship).toMatchObject({ x: -8.3, y: 6.5 });
+    expect(clampTarget(s, -100, 40)).toEqual({ x: s.ship.x, y: s.ship.y });
+  });
+
+  it('repositionne les objets restants après rotation, sans perdre les espacements', () => {
+    const s = createFlight(34, 33);
+    advance(s, TICK_HZ);
+    expect(s.caught).toBe(1);
+    const before = structuredClone(s.drops);
+    resizeFlight(s, 11);
+    const narrow = createFlight(11, 33);
+    advance(narrow, TICK_HZ);
+    expect(s.drops).toHaveLength(narrow.drops.length);
+    for (const [i, d] of s.drops.entries()) {
+      expect(d.id).toBe(narrow.drops[i].id);
+      expect(d.x).toBeCloseTo(narrow.drops[i].x, 10);
+      expect(d.vx).toBe(narrow.drops[i].vx);
+    }
+    resizeFlight(s, 34);
+    for (const [i, d] of s.drops.entries()) expect(d.x).toBeCloseTo(before[i].x, 10);
+  });
+});
+
+describe('Risques et récompenses', () => {
+  it.each(['miss', 'bomb', 'drone', 'boss'] as const)('attribue une seule perte de vie à la cause %s', cause => {
+    const s = createFlight(24, 16);
+    expect(s.lostLives).toEqual([]);
+    s.drops = [];
+    if (cause === 'miss') s.drops.push(drop('cat', 1, 8, EXIT));
+    else if (cause === 'bomb') s.drops.push(drop('bomb'));
+    else {
+      s.ship.y = 6;
+      s.drones.push({ ...drone(0), boss: cause === 'boss' });
+    }
+    advance(s, 2);
+    expect(s.lives).toBe(2);
+    expect(s.lostLives).toEqual([cause]);
+    expect(drainFlightEvents(s)).toMatchObject([
+      { type: cause === 'miss' ? 'miss' : 'bomb', damage: true, cause },
+    ]);
+  });
+
+  it('attrape en bout d’aile, épargne une bombe frôlée et évite le double dégât', () => {
+    const s = createFlight(24, 46);
+    s.drops = [drop('cat', 1, 2), drop('bomb', 2, -2)];
+    stepFlight(s);
+    expect(s).toMatchObject({ caught: 1, score: 100, charge: 10, lives: 3 });
+    expect(s.drops.map(d => d.id)).toEqual([2]);
+    s.drops = [drop('bomb', 3), drop('cat', 4, 8, -9.99), drop('star', 5, 0, -9.99)];
+    stepFlight(s);
+    expect(s).toMatchObject({ lives: 2, missed: 1, combo: 0, bestCombo: 1, multiplier: 1 });
+    const events = drainFlightEvents(s);
+    expect(events).toMatchObject([
+      { type: 'catch', points: 100 }, { type: 'bomb', damage: true, cause: 'bomb' }, { type: 'miss', damage: false },
+    ]);
+    expect(events[2]).not.toHaveProperty('cause');
+    expect(s.lostLives).toEqual(['bomb']);
+    expect(drainFlightEvents(s)).toEqual([]);
+  });
+
+  it('ne comptabilise que les vies réellement perdues, dans l’ordre, jusqu’à la fin du vol', () => {
+    const s = arena('cannon');
+    for (const danger of [drop('bomb'), drop('cat', 2, 8, EXIT), drop('bomb', 3)]) {
+      advance(s, s.invulnerable);
+      s.drops.push(danger);
+      stepFlight(s);
+      expect(s.lostLives).toHaveLength(3 - s.lives);
+    }
+    expect(s.ended).toBe(true);
+    stepFlight(s);
+    expect(s.lostLives).toEqual(['bomb', 'miss', 'bomb']);
+  });
+
+  it('augmente le multiplicateur à chaque palier de 5 et annonce la charge une seule fois', () => {
+    const s = createFlight(24, 5);
+    for (let i = 1; i <= 7; i++) {
+      s.drops = [drop('cat', i)];
+      stepFlight(s, { nova: true });
+    }
+    expect(s).toMatchObject({ multiplier: 2, score: 1000, charge: 70 });
+    s.drops = [drop('star', 8)];
+    stepFlight(s);
+    expect(s).toMatchObject({ score: 1500, charge: 100, combo: 7 });
+    for (let i = 9; i < 29; i++) {
+      s.drops = [drop('cat', i)];
+      stepFlight(s);
+    }
+    expect(s.multiplier).toBe(5);
+    expect(s.events.filter(e => e.type === 'ready')).toHaveLength(1);
+    expect(s.events.some(e => e.type === 'nova')).toBe(false);
+  });
+
+  it('la supernova prime sur la collision et sur la sortie, sans se recharger elle-même', () => {
+    const s = createFlight(24, 5);
+    s.charge = 100;
+    s.drops = [drop('bomb'), drop('cat', 2, 8, -9.99), drop('star', 3, 10, 3)];
+    stepFlight(s, { nova: true });
+    expect(s).toMatchObject({ score: 400, charge: 0, lives: 3, caught: 1, drops: [] });
+    expect(s.events.map(e => e.type)).toEqual(['nova', 'blast', 'catch', 'star']);
+  });
+
+  it('la dernière vie fige immédiatement la partie, y compris les points', () => {
+    const s = createFlight(24, 42);
+    s.lives = 1;
+    s.drops = [drop('bomb'), drop('cat', 2)];
+    stepFlight(s);
+    expect(s).toMatchObject({ ended: true, score: 0, lives: 0 });
+    expect(s.events.map(e => e.type)).toEqual(['bomb', 'end']);
+    const end = structuredClone(s);
+    stepFlight(s, { dx: 1, nova: true });
+    expect(s).toEqual(end);
+  });
+});
+
+// Décide environ 7 fois par seconde sur les seules positions visibles, sans prédiction.
+function pilot(width: number, seed: number): Flight {
+  const s = createFlight(width, seed);
+  let input: FlightInput = {};
+  while (!s.ended && s.tick < TICK_HZ * 60) {
+    if (s.tick % 16 === 0) {
+      const first = s.drops.find(d => d.kind === 'cat' && d.y < 8);
+      const danger = s.drops.some(d => d.kind === 'bomb' && d.y < 4 && Math.abs(d.x - s.ship.x) < 2);
+      const crowded = s.drops.filter(d => d.kind === 'cat').length >= 4;
+      input = {
+        target: first && { x: first.x, y: Math.min(first.y, -3) },
+        nova: s.charge === 100 && (danger || crowded),
+      };
+    }
+    stepFlight(s, input);
+    input.nova = false;
+  }
+  return s;
+}
+
+describe('Averses', () => {
+  it('une même graine produit les mêmes trajectoires et événements', () => {
+    expect(pilot(22, 442)).toEqual(pilot(22, 442));
+    expect(createFlight(22, 441).drops).not.toEqual(createFlight(22, 442).drops);
+  });
+
+  it('les formations restent séparées à pleine vitesse et après une rotation', () => {
+    const s = createFlight(11, 111);
+    const ticks = 120 * TICK_HZ;
+    s.invulnerable = ticks; // Observer aussi les vagues tardives sans les vider par supernova.
+    let minGap = Infinity, minMargin = Infinity;
+    for (let i = 0; i < ticks; i++) {
+      if (i % (7 * TICK_HZ) === 0) resizeFlight(s, s.width === 11 ? 34 : 11);
+      stepFlight(s);
+      // Les bombes tirées par les drones traversent les rangées en visant le pilote.
+      const formation = s.drops.filter(d => d.id > 0);
+      for (let j = 0; j < formation.length; j++) {
+        const d = formation[j];
+        minMargin = Math.min(minMargin, s.width / 2 - Math.abs(d.x));
+        for (let k = 0; k < j; k++) {
+          const other = formation[k];
+          minGap = Math.min(minGap, Math.hypot(d.x - other.x, d.y - other.y));
+        }
+      }
+    }
+    expect(s.wave).toBeGreaterThan(11);
+    expect(minGap).toBeGreaterThan(1.8);
+    expect(minMargin).toBeGreaterThan(0.9);
+  });
+
+  it.each([11, 21, 34])('largeur %i : piloter et déclencher une supernova bat nettement l’immobilité', width => {
+    for (let seed = 0; seed < 12; seed++) {
+      const idle = createFlight(width, seed);
+      advance(idle, 20 * TICK_HZ);
+      expect(idle.ended).toBe(true);
+      const active = pilot(width, seed);
+      expect(active.wave).toBeGreaterThanOrEqual(2);
+      expect(active.events.some(e => e.type === 'nova')).toBe(true);
+      expect(active.caught).toBeGreaterThan(2 * idle.caught);
+      expect(active.score).toBeGreaterThan(2 * idle.score);
+    }
+  });
+
+  it('un pilote qui se déplace seulement à l’horizontale peut financer sa première arme', () => {
+    for (const width of [11, 21, 34]) {
+      for (let seed = 0; seed < 12; seed++) {
+        const s = createFlight(width, seed);
+        while (s.wave === 1 && !s.ended && s.tick < 15 * TICK_HZ) {
+          const cat = s.drops.find(d => d.kind === 'cat' && d.y < 7);
+          const target = cat && { x: cat.x, y: s.ship.y };
+          advance(s, Math.min(18, s.nextRowTick - s.tick), { target });
+        }
+        expect(s.wave).toBe(2);
+        expect(s.coins).toBeGreaterThanOrEqual(12);
+      }
+    }
+  });
+});
+
+const weapons: Weapon[] = ['cannon', 'spread', 'laser', 'rocket'];
+
+function arena(weapon: Weapon): Flight {
+  const s = createFlight(24, 5);
+  equip(s, weapon, 1);
+  s.drops = [];
+  s.nextRowTick = 10 * TICK_HZ;
+  s.nextShotTick = 0;
+  return s;
+}
+
+function drone(x: number, hp = 2): Drone {
+  return {
+    id: -99, hp, maxHp: hp, x, y: 6, vx: 0, vy: 0,
+    age: TICK_HZ, boss: false, hit: 0, fireIn: TICK_HZ, volley: 0,
+  };
+}
+
+describe('Arsenal', () => {
+  it('débute avec une courte fenêtre sans tir et sauve le premier chat en moins d’une seconde', () => {
+    const s = createFlight(24, 1);
+    advance(s, TICK_HZ * 0.3);
+    expect(s).toMatchObject({ shots: [], weapon: 'cannon', weaponLevel: 1, coins: 0 });
+    advance(s, TICK_HZ * 0.3);
+    expect(s).toMatchObject({ caught: 1, coins: 1, score: 100 });
+    const event = s.events.find(e => e.type === 'catch');
+    expect(event && 'y' in event && event.y).toBeGreaterThan(s.ship.y + 2);
+    advance(s, TICK_HZ);
+    expect(s.drones).toHaveLength(1);
+    expect(s.drones[0].vx).not.toBe(0);
+  });
+
+  it('le canon s’arrête au premier obstacle et les étoiles se prennent en vol', () => {
+    const s = arena('cannon');
+    s.drops = [drop('star', 1, 0, -2), drop('bomb', 2, 0, 0), drop('cat', 3, 0, 3)];
+    advance(s, 30);
+    expect(s.shots).toHaveLength(0);
+    expect(s.drops.map(d => d.kind)).toEqual(['star', 'cat']);
+    expect(s).toMatchObject({ score: 50, coins: 2, caught: 0, charge: 0 });
+    advance(s, 16, { dy: 1 });
+    expect(s).toMatchObject({ score: 300, coins: 5, charge: 30 });
+  });
+
+  it('la salve tire dans trois directions et changer d’arme ne saute pas la recharge', () => {
+    const s = arena('spread');
+    stepFlight(s);
+    expect(s.shots.map(b => Math.sign(b.vx))).toEqual([-1, 0, 1]);
+    const next = s.nextShotTick;
+    equip(s, 'rocket', 3);
+    stepFlight(s);
+    expect(s.nextShotTick).toBe(next);
+    expect(s.shots.every(b => b.kind === 'spread' && b.level === 1)).toBe(true);
+    advance(s, next - s.tick + 1);
+    expect(s.shots.map(b => b.kind)).toEqual(['spread', 'spread', 'spread', 'rocket']);
+    expect(s.shots[3].level).toBe(3);
+  });
+
+  it('le laser traverse la colonne et suit le pilote, sans toucher le même drone deux fois', () => {
+    const s = arena('laser');
+    s.drones.push(drone(0, 4));
+    s.drops = [drop('cat', 1, 0, -2), drop('bomb', 2, 0, 2), drop('cat', 3, 2, 4)];
+    stepFlight(s);
+    expect(s).toMatchObject({ caught: 1, coins: 3, drones: [{ hp: 2, hit: 12 }] });
+    advance(s, 7, { dx: 1 });
+    expect(s.shots[0].x).toBe(s.ship.x);
+    expect(s).toMatchObject({ caught: 2, coins: 4, drones: [{ hp: 2 }] });
+    advance(s, 18);
+    expect(s.shots).toHaveLength(0);
+  });
+
+  it('un missile poursuit un drone décalé et libère le chat voisin par explosion', () => {
+    const s = arena('rocket');
+    s.drones.push(drone(4));
+    s.drops = [{ ...drop('cat', 1, 5.7, 6), vy: 0 }, { ...drop('star', 2, 3.6, 5), vy: 0 }];
+    advance(s, 12);
+    expect(s.shots[0].vx).toBeGreaterThan(0);
+    advance(s, 94);
+    expect(s).toMatchObject({ kills: 1, caught: 1, coins: 6, drops: [{ kind: 'star' }] });
+    expect(s.events.filter(e => e.type === 'kill')).toHaveLength(1);
+  });
+
+  it.each(weapons)('%s : les améliorations accélèrent chaque recharge', weapon => {
+    const intervals = [1, 2, 3].map(level => {
+      const s = arena(weapon);
+      equip(s, weapon, level);
+      stepFlight(s);
+      return s.nextShotTick;
+    });
+    expect(intervals[2]).toBeLessThan(intervals[1]);
+    expect(intervals[1]).toBeLessThan(intervals[0]);
+  });
+});
+
+describe('Drones et boss', () => {
+  it('un drone mobile largue des bombes dirigées et le redimensionnement conserve leur mouvement', () => {
+    const s = arena('cannon');
+    const d = drone(7);
+    d.vx = -2;
+    s.drones.push(d);
+    advance(s, TICK_HZ);
+    expect(d.x).toBeCloseTo(5);
+    expect(s.drops).toHaveLength(1);
+    const bomb = s.drops[0];
+    expect(bomb.kind).toBe('bomb');
+    expect(bomb.vx).toBeLessThan(0);
+    const { x, vx, y } = bomb;
+    resizeFlight(s, 12);
+    expect(bomb).toMatchObject({ x: x / 2, vx: vx / 2, y });
+    expect(d.x).toBeLessThan(12 / 2);
+    stepFlight(s);
+    expect(bomb.y).toBeLessThan(y);
+  });
+
+  it('la supernova détruit les drones mais laisse un duel contre le boss avant la vague suivante', () => {
+    const s = arena('cannon');
+    s.row = 24;
+    s.nextRowTick = 1;
+    stepFlight(s);
+    expect(s.wave).toBe(3);
+    const boss = s.drones[0];
+    expect(boss.boss).toBe(true);
+    const other = drone(-3);
+    s.drones.push(other);
+    s.drops = [drop('star', 1), drop('bomb', 2)];
+    s.charge = 100;
+    stepFlight(s, { nova: true });
+    expect(s).toMatchObject({ kills: 1, coins: 10, charge: 0, drones: [{ boss: true }] });
+    expect(boss.hp).toBeGreaterThan(0);
+    expect(boss.hp).toBeLessThanOrEqual(boss.maxHp / 2);
+    s.row = 36;
+    s.nextRowTick = s.tick + 1;
+    stepFlight(s);
+    expect(s.wave).toBe(3);
+    s.charge = 100;
+    stepFlight(s, { nova: true });
+    expect(s).toMatchObject({ wave: 4, kills: 2, coins: 30, drones: [] });
+    expect(s.events).toContainEqual(expect.objectContaining({ type: 'kill', variant: 1 }));
+  });
+
+  it.each(weapons)('%s au niveau maximum ne permet pas de survivre sans bouger', weapon => {
+    for (const width of [11, 21, 34]) {
+      for (let seed = 0; seed < 8; seed++) {
+        const s = createFlight(width, seed);
+        equip(s, weapon, 3);
+        advance(s, 45 * TICK_HZ);
+        expect(s.ended).toBe(true);
+      }
+    }
+  });
+});

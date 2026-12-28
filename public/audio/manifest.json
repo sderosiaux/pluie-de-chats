@@ -1,0 +1,43 @@
+{
+  "provider": "ElevenLabs",
+  "model": "eleven_text_to_sound_v3",
+  "promptInfluence": 0.55,
+  "effects": [
+    {
+      "id": "catch",
+      "duration": 0.55,
+      "prompt": "Instant cute kitten rescue pickup in a cheerful arcade game. One tiny bouncy bubble POP as a very small real kitten lets out a single short happy high-pitched rising mew. Crisp and endearing, dry close-up, immediate attack, very short tail. Isolated sound effect. No human voice, no music.",
+      "peakDb": -7
+    },
+    {
+      "id": "star",
+      "duration": 0.65,
+      "prompt": "Golden star pickup, a single bright glassy TING with a tiny upward shimmer of glitter like crystal dust, playful and satisfying. Immediate sharp attack, very short delicate decay. Clean isolated cartoon arcade sound effect. No voices, no music.",
+      "peakDb": -6
+    },
+    {
+      "id": "bomb",
+      "duration": 0.85,
+      "prompt": "A single punchy cartoon bomb explosion in a colorful arcade game. Instant sharp crack into a chunky low thump and a short crunchy debris rattle. A satisfying comic WHUMP, clean and weighty, very tight tail. Isolated sound effect, no voices, no music.",
+      "peakDb": -4
+    },
+    {
+      "id": "nova",
+      "duration": 1.35,
+      "prompt": "Instant massive magical energy blast in a colorful arcade game. An explosive punch at the very start, then a powerful expanding airy shockwave with glittering bursts of sparkling fireworks trailing off. Euphoric and bright, full wide sound, clean fading tail. Single isolated sound effect, no voices, no music.",
+      "peakDb": -4
+    },
+    {
+      "id": "ready",
+      "duration": 0.72,
+      "prompt": "A futuristic power meter snaps to full charge. Quick rising electronic energy zip, ending in a very clear bright crystalline ping. Positive and playful, snappy, clean isolated arcade game notification with a short tail. No voices, no music.",
+      "peakDb": -8
+    },
+    {
+      "id": "click",
+      "duration": 0.5,
+      "prompt": "One single crisp soft plock of a springy plastic toy button being pressed. Starts instantly and ends almost instantly. Satisfying tactile cartoon game UI sound, rounded and light, close mic, extremely short and dry, silence after. No voices, no music.",
+      "peakDb": -7
+    }
+  ]
+}

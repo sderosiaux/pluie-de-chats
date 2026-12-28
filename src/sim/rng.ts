@@ -1,5 +1,4 @@
 // mulberry32 : uniquement des opérations entières 32 bits, identique partout.
-// Sert à la génération des averses ; la simulation elle-même ne tire aucun aléa.
 
 export interface Rng {
   next(): number; // [0, 1)

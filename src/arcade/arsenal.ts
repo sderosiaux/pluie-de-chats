@@ -1,0 +1,433 @@
+import {
+  BufferAttribute, BufferGeometry, Color, CylinderGeometry, Group, LatheGeometry,
+  Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, Scene, Shape,
+  TorusGeometry, Vector2, Vector3,
+} from 'three';
+import type { Drone, Flight, Shot, Weapon } from '../sim/flight';
+import { laserWidth, SHOT_ORIGIN_Y } from '../sim/weapons';
+import { Sculpt } from './models';
+
+const navy = 0x171d45, metal = 0x47518b, cream = 0xfff9df, gold = 0xffaa12;
+const purple = 0x7722ed, pink = 0xff2158, white = 0xffffff, sides = [-1, 1];
+const paints = {
+  cannon: { shell: 0x0064f6, light: 0x0cdeff, core: 0xbcffff },
+  spread: { shell: 0xff4410, light: 0xff9900, core: 0xfff450 },
+  laser: { shell: 0xc518ea, light: 0xff0e94, core: 0xffb7ea },
+  rocket: { shell: 0x009751, light: 0x55ed1a, core: 0xe9ff8c },
+};
+const enamel = new MeshStandardMaterial({ vertexColors: true, roughness: .34 });
+const hit = new MeshStandardMaterial({ vertexColors: true, emissive: 0xff7c66 });
+const neon = new MeshBasicMaterial({ vertexColors: true });
+const luminous = new MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
+
+const shapes = new Map<string, BufferGeometry>();
+
+function model(name: string, build: (parts: Sculpt) => void): BufferGeometry {
+  let shape = shapes.get(name);
+  if (!shape) {
+    const p = new Sculpt();
+    build(p);
+    shape = p.finish();
+    shapes.set(name, shape);
+  }
+  return shape;
+}
+
+function ring(p: Sculpt, color: number, y: number, radius: number, width: number, x = 0, z = 0) {
+  p.add(new TorusGeometry(radius, width, 6, 24), color, [x, y, z], [Math.PI / 2, 0, 0]);
+}
+
+function tube(p: Sculpt, color: number, y: number, radius: number, length: number, x = 0, z = 0) {
+  p.add(new CylinderGeometry(radius, radius, length, 20), color, [x, y, z]);
+}
+
+function shell(p: Sculpt, color: number, points: [number, number][]) {
+  p.add(new LatheGeometry(points.map(([r, y]) => new Vector2(r, y)), 24), color, [0, 0, 0]);
+}
+
+function fin(p: Sculpt, color: number, sign: number, profile: [number, number][]) {
+  const path = new Shape(profile.map(([x, y]) => new Vector2(sign * x, y)));
+  p.relief(color, path, [0, 0, -.04], .017, .08);
+}
+
+function missile(p: Sculpt) {
+  const { shell: green, light } = paints.rocket;
+  shell(p, cream, [[0, -.41], [.184, -.41], [.205, -.34], [.205, .216], [.18, .26], [0, .26]]);
+  shell(p, light, [[.206, .22], [.196, .32], [.14, .442], [.041, .576], [0, .595]]);
+  tube(p, navy, .2, .21, .06);
+  tube(p, green, -.155, .212, .155);
+  tube(p, navy, -.409, .166, .11);
+  ring(p, gold, -.467, .145, .027);
+  for (const side of sides) {
+    fin(p, green, side, [[.15, -.33], [.316, -.456], [.316, -.206], [.15, -.02]]);
+  }
+  p.oval(0xeaff9d, [-.067, .36, .144], [.037, .102, .029], -.385);
+  p.oval(navy, [0, .038, .182], [.108, .108, .046]);
+  p.oval(light, [0, .038, .221], [.073, .073, .027]);
+}
+
+// Le même volume sert au montage sur les ailes et aux rendus transparents de la boutique.
+function weaponGeometry(kind: Weapon) {
+  return model(kind, p => {
+    const { shell: paint, light, core } = paints[kind];
+    shell(p, navy, [[0, -.78], [.42, -.78], [.489, -.715], [.489, -.419], [.343, .034], [0, .034]]);
+    shell(p, paint, [[.441, -.68], [.529, -.59], [.55, -.54], [.55, -.182], [.452, -.095], [0, -.095]]);
+    ring(p, light, -.626, .485, .044);
+    ring(p, cream, -.18, .513, .038);
+    p.oval(navy, [0, -.378, .508], [.241, .148, .066]);
+    for (const i of [-1, 0, 1]) p.oval(core, [i * .12, -.375, .572], [.033, .079, .021], -.348);
+    for (const s of sides) {
+      p.oval(navy, [s * .521, -.372, 0], [.084, .198, .199]);
+      p.oval(gold, [s * .574, -.372, 0], [.047, .13, .131]);
+      p.oval(cream, [s * .611, -.372, 0], [.017, .064, .064]);
+    }
+    if (kind === 'cannon') {
+      tube(p, light, .135, .411, .394);
+      ring(p, navy, .115, .415, .048);
+      shell(p, paint, [[.38, .221], [.486, .301], [.49, .519], [.456, .607], [.37, .608]]);
+      ring(p, cream, .332, .475, .045);
+      ring(p, navy, .599, .39, .083);
+      ring(p, light, .642, .343, .055);
+      p.oval(0x008eff, [0, .605, 0], [.305, .092, .305]);
+      p.oval(core, [0, .682, 0], [.193, .055, .193]);
+    } else if (kind === 'spread') {
+      tube(p, metal, -.076, .487, .15);
+      for (let i = 0; i < 3; i++) {
+        const x = Math.sin(i * Math.PI * 2 / 3) * .322;
+        const z = Math.cos(i * Math.PI * 2 / 3) * .322;
+        tube(p, navy, .241, .224, .589, x, z);
+        tube(p, paint, .436, .25, .347, x, z);
+        ring(p, light, .221, .211, .039, x, z);
+        tube(p, navy, .615, .23, .039, x, z);
+        ring(p, gold, .618, .21, .043, x, z);
+        p.oval(0xff6110, [x, .635, z], [.148, .055, .148]);
+        p.oval(core, [x, .678, z], [.094, .029, .094]);
+      }
+    } else if (kind === 'laser') {
+      tube(p, light, .224, .258, .63);
+      for (const n of [0, 1, 2]) {
+        ring(p, purple, .023 + n * .164, .356 - .026 * n, .079);
+        ring(p, cream, .049 + n * .164, .422 - .025 * n, .021);
+      }
+      ring(p, gold, .52, .259, .066);
+      p.oval(light, [0, .659, 0], [.25, .31, .25], 0, 0, 18);
+      p.oval(core, [-.056, .743, .18], [.092, .157, .072], -.23);
+      for (const s of sides) {
+        fin(p, paint, s, [[.386, -.167], [.575, .023], [.46, .709], [.382, .914], [.336, .309]]);
+        p.oval(core, [s * .452, .258, .071], [.029, .273, .018], s * .144);
+      }
+    } else {
+      tube(p, 0x015549, .042, .447, .284);
+      ring(p, light, .082, .445, .052);
+      ring(p, navy, .191, .424, .063);
+      const warhead = new Sculpt();
+      missile(warhead);
+      p.insert(warhead.finish().scale(1.307, 1.307, 1.307).translate(0, .281, 0));
+      for (const s of sides) {
+        fin(p, light, s, [[.352, -.312], [.666, -.492], [.646, -.199], [.44, .094]]);
+      }
+    }
+  });
+}
+
+// Les dégradés sont portés par la géométrie. Le cœur blanc reste lisible
+// contre le ciel et le bord coloré se détache des nuages sans passe de bloom.
+function glow(kind: Weapon, form: 'trail' | 'beam' | 'flare'): BufferGeometry {
+  const key = kind + form;
+  const cached = shapes.get(key);
+  if (cached) return cached;
+  const { shell, light, core } = paints[kind];
+  const plane = form === 'flare' ? new RingGeometry(0, .5, 24, 12) : new PlaneGeometry(1, 1, 24, 4);
+  const position = plane.attributes.position;
+  const colors = new BufferAttribute(new Float32Array(position.count * 4), 4);
+  const tint = new Color();
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), y = position.getY(i);
+    const r = 2 * (form === 'flare' ? Math.hypot(x, y) : Math.abs(x));
+    tint.setHex(r < .17 ? white : r < .25 ? core : r < .48 ? light : shell);
+    const a = Math.min(1, Math.max(0, 1 - r) * 1.76);
+    const tail = form === 'trail' ? y + .5 : 1;
+    if (form === 'trail') position.setX(i, x * (.12 + .88 * tail));
+    colors.setXYZW(i, tint.r, tint.g, tint.b, a * a * tail);
+  }
+  plane.setAttribute('color', colors);
+  shapes.set(key, plane);
+  return plane;
+}
+
+function droneGeometry(boss: boolean) {
+  return model(boss ? 'roi' : 'drone', p => {
+    p.oval(purple, [0, 0, 0], [.838, .682, .507], 0, 0, 24);
+    p.oval(0x32105f, [0, -.031, .139], [.779, .508, .497], 0, 0, 20);
+    p.oval(0x140d32, [0, -.059, .199], [.712, .434, .478], 0, 0, 22);
+    p.oval(0xb879ff, [-.263, .505, .257], [.143, .042, .045], .363);
+    p.oval(navy, [0, -.554, 0], [.329, .204, .314]);
+    p.oval(pink, [0, -.669, .091], [.209, .115, .245]);
+    for (const side of sides) {
+      p.oval(metal, [side * .791, .126, 0], [.214, .083, .108], side * .919);
+      tube(p, navy, .305, .081, .298, side * .919);
+      p.oval(boss ? gold : pink, [side * .919, .306, 0], [.143, .15, .149]);
+      p.oval(pink, [side * .29, .023, .618], [.216, .101, .063], side * .47, side * .365);
+      p.oval(0xffdf6c, [side * .277, .025, .665], [.131, .051, .051], side * .47, side * .365);
+      p.oval(0xb436ff, [side * .722, -.177, .198], [.122, .204, .182], side * -.37);
+      p.oval(cream, [side * .218, -.274, .553], [.048, .081, .076], side * .164);
+    }
+    p.cord(pink, .024, [-.239, -.234, .609], [0, -.183, .664], [.239, -.234, .609]);
+    if (boss) {
+      const crown = new Shape();
+      crown.moveTo(-.338, .535);
+      crown.lineTo(-.462, .939);
+      crown.lineTo(-.184, .76);
+      crown.lineTo(0, 1.063);
+      crown.lineTo(.184, .76);
+      crown.lineTo(.462, .939);
+      crown.lineTo(.338, .535);
+      crown.closePath();
+      p.relief(0xffcb19, crown, [0, 0, -.125], .048, .267);
+      ring(p, gold, .565, .36, .056);
+      p.oval(pink, [0, .737, .19], [.087, .113, .062]);
+      for (const x of [-.46, 0, .46]) p.oval(gold, [x, x ? .939 : 1.063, .055], [.074, .074, .074]);
+    }
+  });
+}
+
+function propeller() {
+  return model('hélice', p => {
+    p.oval(0x3f175b, [0, 0, 0], [.364, .046, .078]);
+    for (const s of sides) p.oval(0xfa5bb5, [s * .295, 0, 0], [.077, .048, .059]);
+    p.oval(cream, [0, .024, 0], [.083, .054, .082]);
+  });
+}
+
+class Enemy extends Group {
+  private readonly hull: Mesh;
+  private readonly blades = sides.map(() => new Mesh(propeller(), enamel));
+  private readonly bar: Mesh;
+  private readonly warning = new Group();
+
+  constructor(boss: boolean) {
+    super();
+    this.hull = new Mesh(droneGeometry(boss), enamel);
+    this.add(this.hull);
+    this.blades.forEach((blade, i) => {
+      blade.position.set(sides[i] * .919, .485, 0);
+      this.hull.add(blade);
+    });
+    const barWidth = 1.45;
+    const frame = new Mesh(model('jauge', p => {
+      p.add(new PlaneGeometry(barWidth, .206), navy, [0, 0, 0]);
+      for (const s of sides) p.oval(navy, [s * barWidth / 2, 0, 0], [.103, .103, .007]);
+    }), neon);
+    this.bar = new Mesh(model(boss ? 'vie-roi' : 'vie', p => {
+      const color = boss ? gold : pink;
+      p.add(new PlaneGeometry(barWidth, .106), color, [barWidth / 2, 0, 0]);
+      for (const x of [0, barWidth]) p.oval(color, [x, 0, 0], [.053, .053, .006]);
+    }), neon);
+    frame.position.set(0, boss ? 1.32 : .922, .486);
+    this.bar.position.set(-barWidth / 2, 0, .018);
+    frame.add(this.bar);
+    for (const side of boss ? sides : [0]) {
+      const flare = new Mesh(glow('spread', 'flare'), luminous);
+      flare.position.set(side * .7, boss ? -.467 : -.702, .459);
+      this.warning.add(flare);
+    }
+    this.add(frame);
+    this.hull.add(this.warning);
+    this.scale.setScalar(boss ? 1.78 : 1);
+  }
+
+  place(d: Drone, time: number, quiet: boolean) {
+    this.position.set(d.x, d.y, d.boss ? -.85 : -.368);
+    this.hull.material = d.hit > 5 && !quiet ? hit : enamel;
+    this.hull.rotation.set(.09, -.021 * d.x, quiet ? 0 : -.025 * d.vx + .058 * Math.sin(time * 7 + d.id));
+    this.bar.scale.x = Math.max(0, d.hp / d.maxHp);
+    this.blades[0].rotation.y = time * 42;
+    this.blades[1].rotation.y = -time * 42;
+    this.warning.visible = d.fireIn > 0 && d.fireIn <= 50;
+    if (this.warning.visible) {
+      for (const flare of this.warning.children) flare.scale.setScalar(quiet ? .7 : 1.03 + .26 * Math.sin(26 * time));
+    }
+  }
+}
+
+function pellet(kind: 'cannon' | 'spread' | 'rocket') {
+  return model('tir-' + kind, p => {
+    if (kind === 'rocket') return missile(p);
+    const { light, core, shell } = paints[kind];
+    p.oval(shell, [0, 0, 0], [.296, .349, .289], 0, 0, 14);
+    p.oval(light, [0, .034, .101], [.258, .29, .249], 0, 0, 14);
+    p.oval(core, [0, .058, .258], [.163, .197, .102]);
+    p.oval(white, [-.073, .139, .343], [.058, .095, .029], -.43);
+  });
+}
+
+class Projectile extends Group {
+  private readonly streak: Mesh;
+  private readonly halo: Mesh;
+  private readonly waves: Mesh[] = [];
+
+  constructor(kind: Weapon) {
+    super();
+    this.streak = new Mesh(glow(kind, kind === 'laser' ? 'beam' : 'trail'), luminous);
+    this.halo = new Mesh(glow(kind, 'flare'), luminous);
+    this.add(this.streak, this.halo);
+    if (kind === 'laser') {
+      const hoop = model('onde', p => {
+        ring(p, white, 0, .524, .021);
+        ring(p, paints.laser.light, -.05, .52, .037);
+      });
+      for (let i = 0; i < 3; i++) {
+        const circle = new Mesh(hoop, neon);
+        circle.rotation.x = .267;
+        this.waves.push(circle);
+        this.add(circle);
+      }
+    } else {
+      this.add(new Mesh(pellet(kind), enamel));
+    }
+  }
+
+  place(shot: Shot, time: number) {
+    const { x, y, kind, level } = shot;
+    const pulse = Math.sin(time * 38);
+    if (kind === 'laser') {
+      this.position.set(x, y, -.5);
+      const width = laserWidth(level);
+      const length = 17 - y;
+      this.streak.scale.set(width * (2 + .184 * pulse), length, 1);
+      this.streak.position.y = length / 2;
+      this.halo.scale.setScalar(width * (2.45 + .25 * pulse));
+      for (let i = 0; i < this.waves.length; i++) {
+        const ring = this.waves[i];
+        ring.position.y = ((time * 3 + i / this.waves.length) % 1) * length;
+        ring.scale.setScalar(width);
+      }
+    } else {
+      const rocket = kind === 'rocket';
+      this.position.set(x, y, 0);
+      this.rotation.z = Math.atan2(-shot.vx, shot.vy);
+      this.scale.setScalar((kind === 'spread' ? .81 : 1) + (level - 1) * .059);
+      const tail = (rocket ? 1.1 : 1.44) + .16 * pulse;
+      this.streak.scale.set(rocket ? .56 : .86, tail, 1);
+      this.streak.position.set(0, (rocket ? -.426 : 0) - tail / 2, -.104);
+      this.halo.position.set(0, rocket ? -.453 : 0, -.227);
+      this.halo.scale.setScalar(rocket ? .98 : 1.65);
+    }
+  }
+}
+
+// Les deux embouts convergent sur l'axe de tir de la simulation. Les arcs passent
+// derrière le pilote pour garder son visage visible pendant toute la décharge.
+class Mount extends Group {
+  private readonly barrel: Mesh;
+  private readonly muzzle: Mesh;
+  private readonly arc: Mesh;
+  private readonly side: number;
+  private readonly tip: number;
+
+  constructor(kind: Weapon, side: number) {
+    super();
+    this.side = side;
+    this.tip = kind === 'laser' || kind === 'rocket' ? .96 : .695;
+    this.barrel = new Mesh(weaponGeometry(kind), enamel);
+    this.barrel.rotation.set(.19, 0, side * .196);
+    this.arc = new Mesh(glow(kind, 'beam'), luminous);
+    this.muzzle = new Mesh(glow(kind, 'flare'), luminous);
+    this.add(this.barrel, this.arc, this.muzzle);
+  }
+
+  fire(power: number, level: number, focus: Vector3) {
+    const scale = .511 + .043 * (level - 1);
+    this.barrel.scale.setScalar(scale);
+    this.barrel.position.set(this.side * 1.253, .389 - power * .097, .063);
+    this.muzzle.visible = this.arc.visible = power > 0;
+    if (!this.muzzle.visible) return;
+    const x = this.barrel.position.x - this.side * this.tip * scale * .19;
+    const y = this.barrel.position.y + this.tip * scale * .961;
+    this.muzzle.position.set(x, y, .276);
+    this.muzzle.scale.setScalar(1.17 * power);
+    const dx = x - focus.x, dy = focus.y - y;
+    this.arc.position.set((x + focus.x) / 2, y + dy / 2, -.353);
+    this.arc.rotation.z = Math.atan2(dx, dy);
+    this.arc.scale.set(.354 * power, Math.hypot(dx, dy) + .054, 1);
+  }
+}
+
+export class Arsenal {
+  private readonly wings = new Group();
+  private readonly mounts: Mount[] = [];
+  private readonly magazine = new Group();
+  private readonly enemies = new Map<number, Enemy>();
+  private readonly bullets = new Map<number, Projectile>();
+  private readonly motion = matchMedia('(prefers-reduced-motion: reduce)');
+  private readonly focus = new Vector3();
+  private weapon?: Weapon;
+  private lastShot = 0;
+  private time = 0;
+  private kick = 0;
+
+  constructor(scene: Scene, ship: Group) {
+    scene.add(this.magazine);
+    ship.add(this.wings);
+  }
+
+  reset(): void {
+    this.magazine.clear();
+    this.enemies.clear();
+    this.bullets.clear();
+    this.wings.clear();
+    this.mounts.length = 0;
+    this.weapon = undefined;
+    this.lastShot = this.kick = this.time = 0;
+  }
+
+  update(dt: number, s: Flight): void {
+    const quiet = this.motion.matches;
+    this.time = quiet ? 0 : this.time + dt;
+    if (this.weapon !== s.weapon) {
+      this.weapon = s.weapon;
+      this.wings.clear();
+      this.mounts.length = 0;
+      for (const side of sides) {
+        const mount = new Mount(s.weapon, side);
+        this.mounts.push(mount);
+        this.wings.add(mount);
+      }
+      this.kick = 0;
+    }
+    for (const [id, entry] of this.enemies) {
+      if (s.drones.some(d => d.id === id)) continue;
+      this.magazine.remove(entry);
+      this.enemies.delete(id);
+    }
+    for (const d of s.drones) {
+      let drone = this.enemies.get(d.id);
+      if (!drone) {
+        drone = new Enemy(d.boss);
+        this.enemies.set(d.id, drone);
+        this.magazine.add(drone);
+      }
+      drone.place(d, this.time, quiet);
+    }
+    for (const [id, entry] of this.bullets) {
+      if (s.shots.some(b => b.id === id)) continue;
+      this.magazine.remove(entry);
+      this.bullets.delete(id);
+    }
+    // Un tir à bout portant peut déjà avoir disparu au premier rendu.
+    this.kick = s.nextShotTick > this.lastShot ? 1 : Math.max(0, this.kick - dt * 8);
+    this.lastShot = s.nextShotTick;
+    for (const b of s.shots) {
+      let obj = this.bullets.get(b.id);
+      if (!obj) {
+        obj = new Projectile(b.kind);
+        this.bullets.set(b.id, obj);
+        this.magazine.add(obj);
+      }
+      if (b.kind === 'laser' && s.weapon === 'laser') this.kick = 1;
+      obj.place(b, this.time);
+    }
+    if (this.kick && !quiet) this.wings.worldToLocal(this.focus.set(s.ship.x, s.ship.y + SHOT_ORIGIN_Y, -.353));
+    for (const mount of this.mounts) mount.fire(quiet ? 0 : this.kick, s.weaponLevel, this.focus);
+  }
+}

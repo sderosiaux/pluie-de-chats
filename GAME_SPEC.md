@@ -1,4 +1,6 @@
-# Pluie de Chats : game spec
+# Carambolage (archives)
+
+La refonte 3D du 28 décembre 2026 remplace cette version. Les choix de conception et les règles ci-dessous concernent uniquement l’ancien jeu.
 
 Spec issue de deux tours de validation (`public/directions.html`, `public/directions-2.html`). Direction retenue : **Carambolage**. Remplace le jeu actuel (stand de tir infini à quatre armes).
 

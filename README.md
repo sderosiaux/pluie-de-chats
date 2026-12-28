@@ -1,16 +1,7 @@
-# 🐱 Pluie de Chats
+# [Pluie de Chats](https://sderosiaux.github.io/pluie-de-chats/)
 
-Jeu mobile HTML5 — lance des projectiles pour attraper des chats qui tombent du ciel.
+Tes tirs sauvent les chatons et détruisent les bombes. Économise tes pièces pour acheter des missiles à tête chercheuse ou améliore ton canon dès la première vague. Un boss arrive toutes les trois vagues.
 
-## 🎮 Jouer
+Glisse le doigt où tu veux pour piloter. Sur ordinateur, utilise la souris ou les flèches. Touche ton arme ou appuie sur B pour ouvrir l’armurerie. Quand la jauge est pleine, touche-la ou appuie sur Espace pour déclencher la supernova.
 
-**https://sderosiaux.github.io/pluie-de-chats/**
-
-Compatible iPhone (touch) et navigateur desktop.
-
-## Mécaniques
-
-- 5 projectiles : Pelote, Feu d'artifice, Laser, Catnip, Carton magique
-- Système de combo (×2/3/4) et chats lucky (×5)
-- Vies, chats attaquants, événements spéciaux (Nuit, Turbo, Boss…)
-- Slow-motion automatique à 1 vie restante
+Le jeu nécessite WebGL 2. Ton record, tes pièces et tes armes restent dans ce navigateur.

@@ -5,6 +5,7 @@ export default defineConfig({
   testDir: 'e2e',
   timeout: 120_000,
   fullyParallel: true,
+  workers: 2,
   forbidOnly: !!process.env.CI,
   reporter: 'list',
   use: {
@@ -17,7 +18,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'], viewport: { width: 390, height: 844 } } },
   ],
   webServer: {
-    command: 'VITE_DEBUG=1 npm run build && npx vite preview --port 4173 --strictPort',
+    command: 'VITE_DEBUG=1 npm run build -- --outDir .vite/e2e && npx vite preview --outDir .vite/e2e --port 4173 --strictPort',
     url: 'http://localhost:4173',
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
