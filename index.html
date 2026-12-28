@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0076f6">
   <title>Pluie de Chats</title>
   <link rel="icon" type="image/svg+xml" href="./arcade/patte.svg">
-  <link rel="preload" as="image" href="./arcade/ciel.webp">
+  <link rel="preload" as="image" href="./arcade/decor/ciel.webp">
   <link rel="stylesheet" href="/src/arcade/style.css">
   <link rel="stylesheet" href="/src/arcade/shop.css">
 </head>
@@ -69,7 +69,17 @@
     </defs>
   </svg>
 
-  <div id="sky" aria-hidden="true"></div>
+  <div id="sky" aria-hidden="true">
+    <div class="decor">
+      <img src="./arcade/decor/ciel.webp" alt="" style="--depth: .8">
+      <img src="./arcade/decor/collines.webp" alt="" style="--depth: 2">
+      <img src="./arcade/decor/village.webp" alt="" style="--depth: 5">
+      <img src="./arcade/decor/toits.webp" alt="" style="--depth: 11">
+    </div>
+    <img class="veil" src="./arcade/decor/voile-2.webp" alt="" style="--depth: 4; --size: 28vmax; --rest: 60vw; --lap: 130s; top: 5%; opacity: .6">
+    <img class="veil" src="./arcade/decor/voile-1.webp" alt="" style="--depth: 7; --size: 40vmax; --rest: 5vw; --lap: 95s; top: 15%; opacity: .75">
+    <img class="veil" src="./arcade/decor/voile-2.webp" alt="" style="--depth: 12; --size: 56vmax; --rest: 30vw; --lap: 62s; top: 33%; opacity: .7">
+  </div>
   <main id="menu">
     <div class="sunlight" aria-hidden="true"></div>
     <div id="sparkles" aria-hidden="true"></div>

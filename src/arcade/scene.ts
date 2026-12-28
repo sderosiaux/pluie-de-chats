@@ -75,6 +75,7 @@ export class SkyScene {
   private jolt = 0;
   private pulse = 0;
   private pan = 0;
+  private lift = 0;
   private time = 0;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -105,8 +106,9 @@ export class SkyScene {
     this.rescues.length = 0;
     this.arsenal.reset();
     this.fx.reset();
-    this.jolt = this.roll = this.pulse = this.pan = this.time = 0;
-    this.sky.style.transform = '';
+    this.jolt = this.roll = this.pulse = this.pan = this.lift = this.time = 0;
+    this.sky.style.setProperty('--pan', '0');
+    this.sky.style.setProperty('--lift', '0');
     this.sky.style.filter = '';
   }
 
@@ -175,7 +177,9 @@ export class SkyScene {
     this.time = quiet ? 0 : this.time + dt;
     this.roll = quiet ? 0 : MathUtils.damp(this.roll, -s.ship.vx * .012, 14, dt);
     this.pan = quiet ? 0 : MathUtils.damp(this.pan, s.ship.x / s.width, 3, dt);
-    this.sky.style.transform = quiet ? '' : `scale(1.045) translateX(${-this.pan * 3.9}%)`;
+    this.lift = quiet ? 0 : MathUtils.damp(this.lift, (s.ship.y + 7.5) / 14, 3, dt);
+    this.sky.style.setProperty('--pan', this.pan.toFixed(4));
+    this.sky.style.setProperty('--lift', this.lift.toFixed(4));
     this.ship.position.set(s.ship.x, s.ship.y, 0);
     this.ship.rotation.set(.12 - s.ship.vy * .009, -s.ship.x * .018 - this.roll * .6, this.roll);
     this.ship.visible = quiet || !s.invulnerable || s.invulnerable % 18 > 4;

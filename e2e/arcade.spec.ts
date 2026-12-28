@@ -48,6 +48,8 @@ test('aide, armurerie au clavier, pause et retour', async ({ page }) => {
   await page.locator('#close-shop').click();
   await expect(dialog).toBeVisible();
   await page.setViewportSize({ width: 1024, height: 768 });
+  // Le jeu relâche les touches au redimensionnement, qui peut arriver après l'appui suivant.
+  await page.waitForFunction(() => window.__viewport().w === 1024);
   await page.keyboard.down('ArrowRight');
   await page.keyboard.up('ArrowRight');
   expect(await page.evaluate(() => window.__flight!()!.tick)).toBe(tick);
