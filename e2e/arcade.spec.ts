@@ -132,14 +132,21 @@ test.describe('vol tactile', () => {
   test.use({ hasTouch: true });
   test('attrape les chatons puis déclenche la supernova', async ({ page }) => {
     await rescueCats(page, s => s.charge === 100);
-    const nova = page.locator('#nova');
-    await expect(nova).toBeEnabled();
-    expect(await page.evaluate(() => window.__flight!()!.caught)).toBeGreaterThan(0);
-    await nova.tap();
+    const gauge = page.getByRole('meter', { name: 'Supernova' });
+    const call = page.locator('#call');
+    await expect(gauge).toHaveAttribute('aria-valuenow', '100');
+    await expect(call).toHaveText(/Touche l’écran !|Clique ou Espace !/);
+    const before = await page.evaluate(() => window.__flight!()!);
+    expect(before.caught).toBeGreaterThan(0);
+    // Le bas de l'écran, sous le vaisseau : là où repose le doigt.
+    await page.touchscreen.tap(before.ship.x > 0 ? 30 : 360, 800);
     await page.clock.fastForward(100);
-    await expect(page.locator('#banner')).toHaveText(/^Supernova ! \+\d/);
-    await expect(nova).toBeDisabled();
-    await expect(page.locator('#power')).toHaveText('0 %');
+    await expect(page.locator('#banner')).toHaveText(/^(Supernova|Boss vaincu) ! \+\d/);
+    await expect(call).toBeHidden();
+    await expect(gauge).toHaveAttribute('aria-valuenow', '0');
+    // Le toucher déclenche la supernova sans envoyer le vaisseau sous le doigt.
+    const after = await page.evaluate(() => window.__flight!()!.ship);
+    expect(Math.sign(after.x)).toBe(Math.sign(before.ship.x));
   });
 
   test('achète le Triple feu avec les gains du vol et le garde au prochain départ', async ({ page }) => {
@@ -212,6 +219,9 @@ test.describe('glissement tactile natif', () => {
     expect(dragged.x).toBeGreaterThan(initial.x + 2);
     expect(dragged.y).toBeGreaterThan(initial.y + 1);
     expect(await at('touchEnd')).toMatchObject({ x: dragged.x, y: dragged.y });
+    // Le décor suit le vaisseau sans élargir la page ni pousser Pause hors de l'écran.
+    expect(await page.evaluate(() => window.innerWidth)).toBe(390);
+    await expect(page.locator('#pause')).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width: 844, height: 390 });
     const rotated = await at('touchStart', 740, 195);
     expect(rotated.x).toBeGreaterThan(0);
@@ -221,5 +231,36 @@ test.describe('glissement tactile natif', () => {
     await at('touchEnd');
     await page.locator('#shop-flight').tap();
     await expect(page.locator('#armory')).toBeVisible();
+  });
+
+  test('un second doigt déclenche la supernova sans interrompre le pilotage', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Les gestes multi-points CDP nécessitent Chromium.');
+    // Une fois le geste connu, l'appel se contente de nommer la supernova.
+    await page.evaluate(() => localStorage.setItem('pluie-de-chats:nova', '1'));
+    await page.reload();
+    await rescueCats(page, s => s.charge === 100);
+    await expect(page.locator('#call')).toHaveText('NOVA !');
+    const session = await page.context().newCDPSession(page);
+    const fingers = async (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number; id: number }[]) => {
+      await session.send('Input.dispatchTouchEvent', { type, touchPoints });
+      await page.clock.fastForward(50);
+      return page.evaluate(() => window.__flight!()!);
+    };
+    // Un doigt posé longtemps puis relevé pilote, il ne déclenche rien.
+    await fingers('touchStart', { x: 195, y: 760, id: 1 });
+    await page.clock.fastForward(350);
+    expect((await fingers('touchEnd')).charge).toBe(100);
+
+    const { x } = (await fingers('touchStart', { x: 195, y: 760, id: 1 })).ship;
+    const step = x > 0 ? -30 : 30;
+    const steered = await fingers('touchMove', { x: 195 + step, y: 760, id: 1 });
+    expect(steered.charge).toBe(100);
+    const second = { x: 330, y: 500, id: 2 };
+    await fingers('touchStart', { x: 195 + step, y: 760, id: 1 }, second);
+    const held = await fingers('touchMove', { x: 195 + 3 * step, y: 760, id: 1 }, second);
+    expect(Math.sign(held.ship.x - steered.ship.x)).toBe(Math.sign(step));
+    expect(held.charge).toBe(100);
+    // Au relevé, seul le second doigt compte comme un toucher bref.
+    expect((await fingers('touchEnd')).charge).toBeLessThan(100);
   });
 });
