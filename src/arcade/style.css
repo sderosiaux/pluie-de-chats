@@ -41,7 +41,7 @@
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
-/* Le ciel dépasse de l'écran. Sans ces deux règles, il élargit la page sur mobile. */
+/* Tout ce qui dépasse de l'écran élargit la page sur mobile si le html défile. */
 html { overflow: hidden; }
 body {
   position: relative;
@@ -85,7 +85,32 @@ button:disabled { cursor: default; }
 button:enabled:active { transform: translateY(3px) scale(.97); transition-duration: .08s; }
 svg, img { display: block; pointer-events: none; }
 #sky, #menu, #flight, #stage, #hud, #points, #sparkles, .sunlight { position: absolute; inset: 0; }
-#sky { transition: filter 1.6s ease-out; background: url('/arcade/ciel.webp') center bottom / cover no-repeat; }
+/* --pan et --lift suivent le vaisseau. Plus --depth est grand, plus le plan est proche. */
+#sky { --pan: 0; --lift: 0; overflow: hidden; transition: filter 1.6s ease-out; }
+.decor {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  height: max(100%, 100vw * 941 / 1672);
+  aspect-ratio: 1672 / 941;
+  translate: -50%;
+}
+#sky img {
+  position: absolute;
+  translate: calc(var(--pan) * var(--depth) * -1vmax) calc(var(--lift) * var(--depth) * .35vmax);
+  will-change: translate, transform;
+}
+/* L'agrandissement garde les bords de chaque plan hors champ pendant le décalage. */
+.decor img { bottom: 0; width: 100%; transform-origin: 50% 100%; transform: scale(calc(1 + var(--depth) * .011)); }
+#sky .veil {
+  left: 0;
+  width: var(--size);
+  transform: translateX(var(--rest));
+  animation: drift var(--lap) linear infinite;
+  animation-delay: calc(var(--lap) * -.42);
+}
+body:has(dialog[open]) .veil { animation-play-state: paused; }
+@keyframes drift { from { transform: translateX(100vw); } to { transform: translateX(-100%); } }
 #menu { overflow: hidden; }
 .sunlight {
   background: repeating-conic-gradient(from 28deg at 69% 49%, var(--glass) 0deg, transparent 8deg, transparent 17deg);
