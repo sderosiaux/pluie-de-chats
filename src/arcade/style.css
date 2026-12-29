@@ -410,6 +410,9 @@ h1 img { width: 100%; aspect-ratio: 1706/922; }
   transform: translateX(-50%) rotate(-4deg);
 }
 .points.bonus { color: var(--sun); }
+.points.skill { text-align: center; color: var(--mint); white-space: nowrap; }
+.points.skill small { display: block; color: var(--sun); font-size: .78em; margin-bottom: .15em; }
+#combo.maximum { color: var(--cream); text-shadow: var(--shadow-text), 0 0 .65em var(--flare); }
 .points.damage { display: flex; align-items: center; gap: .16em; color: var(--white); -webkit-text-stroke-color: var(--berry); }
 .points.damage svg { width: 1.35em; height: 1.3em; filter: drop-shadow(0 2px var(--berry)); }
 dialog {

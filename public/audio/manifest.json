@@ -10,6 +10,30 @@
       "peakDb": -7
     },
     {
+      "id": "catch-trill",
+      "duration": 0.6,
+      "prompt": "A friendly real house cat greets its owner with a single short closed-mouth mrrrp! A warm, softly rolled, slightly rising trill in the middle register. Happy and inquisitive. Immediate onset, quick natural decay. Clean dry close-up recording of the cat alone, no room ambience, no human voice, no music.",
+      "peakDb": -9
+    },
+    {
+      "id": "catch-maow",
+      "duration": 0.65,
+      "prompt": "One short mellow meow from a contented adult tabby cat being picked up. Round, buttery, mid-low pitched 'maow', curving gently down to a soft ending. Affectionate, relaxed, never shrill or distressed. A single isolated natural cat vocalization, immediate attack, dry close microphone, no other sounds or music.",
+      "peakDb": -9
+    },
+    {
+      "id": "catch-chirp",
+      "duration": 0.5,
+      "prompt": "Isolated animal sound effect. A playful young domestic cat making one very short, soft, breathy 'mep!' as if surprised by a treat. A little nasal, plump mid-pitched chirrup with a gentle bounce. Natural and sweet, immediate onset and a tiny tail. No squeal, no birds, no human voice, no ambience, no music.",
+      "peakDb": -9
+    },
+    {
+      "id": "catch-murmur",
+      "duration": 0.65,
+      "prompt": "Single quiet cat greeting, an affectionate fluffy cat lets out a soft 'brrrow' with a tiny purry rasp in its throat. The voice starts low, opens briefly into a round vowel, then falls away. Gentle and cozy, brief and clear. Close dry field recording, just the cat, no background, no human, no music.",
+      "peakDb": -9
+    },
+    {
       "id": "star",
       "duration": 0.65,
       "prompt": "Golden star pickup, a single bright glassy TING with a tiny upward shimmer of glitter like crystal dust, playful and satisfying. Immediate sharp attack, very short delicate decay. Clean isolated cartoon arcade sound effect. No voices, no music.",

@@ -1,8 +1,9 @@
-import { DT, TICK_HZ } from '../sim/constants';
-import { clampTarget, createFlight, drainFlightEvents, equip, resizeFlight, stepFlight } from '../sim/flight';
+import { FlightClock } from './timing';
+import { TICK_HZ } from '../sim/constants';
+import { clampTarget, createFlight, drainFlightEvents, equip, resizeFlight } from '../sim/flight';
 import type { Flight, FlightInput } from '../sim/flight';
 import { SkyScene, viewport } from './scene';
-import { playShot, playSound, setMusicEnabled, setMusicState, setSoundEnabled, unlockAudio } from './audio';
+import { mixFlight, playShot, playSound, soundEvents, setMusicEnabled, setMusicState, setSoundEnabled, unlockAudio } from './audio';
 import { earn, firstStop, loadout, openShop } from './shop';
 import { read, write } from './storage';
 import { button, clearHud, count, feedback, get, hideTip, novaTaught, showLosses, showTip, updateHud, updateOverlay } from './hud';
@@ -20,7 +21,6 @@ const keys = new Set<string>();
 const RECORD = 'pluie-de-chats:record';
 const MUSIC = 'pluie-de-chats:musique';
 const SOUND = 'pluie-de-chats:son';
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 function readBest(): number {
   const n = Number(read(RECORD));
@@ -38,9 +38,8 @@ let mode: Mode = 'menu';
 let shopOrigin: ShopOrigin = 'menu';
 let animation = 0;
 let previous: number | undefined;
-let accumulator = 0;
+let clock = new FlightClock();
 let endDelay = 0;
-let slow = 0;
 let steered = false;
 // Un seul doigt pilote. Tous peuvent déclencher la supernova d'un toucher bref.
 let pilot: { id: number; x: number; y: number; moved: boolean } | undefined;
@@ -170,7 +169,9 @@ function start(): void {
     return;
   }
   steered = false;
-  accumulator = endDelay = slow = 0;
+  clock = new FlightClock();
+  endDelay = 0;
+  mixFlight(run);
   updateHud(run);
   updateOverlay(run);
   showTip();
@@ -214,27 +215,18 @@ function frame(now: number): void {
   if (mode !== 'playing' || !run || !scene) return;
   const dt = previous === undefined ? 0 : Math.min(.1, (now - previous) / 1000);
   previous = now;
-  slow = Math.max(0, slow - dt);
-  accumulator += dt * (slow > 0 ? .42 : 1);
   const s = run;
   const { coins, wave, nextShotTick } = s;
-  while (accumulator >= DT && !s.ended) {
-    stepFlight(s, input);
-    input.nova = false;
-    accumulator -= DT;
-  }
-  if (nextShotTick !== s.nextShotTick) playShot(s.weapon);
+  clock.advance(s, input, dt, !novaTaught());
+  if (nextShotTick !== s.nextShotTick) playShot(s.weapon, s.ship.x / s.width, s.weaponLevel);
   if (s.coins > coins) earn(s.coins - coins);
   if (s.events.length) {
     const events = drainFlightEvents(s);
-    for (const event of events) {
-      scene.event(event);
-      if (!reduced.matches && (event.type === 'bomb' || event.type === 'nova')) slow = .25;
-      // La première charge laisse le temps d'apprendre le geste.
-      if (event.type === 'ready' && !novaTaught()) slow = 2.5;
-    }
-    feedback(events);
+    scene.events(events);
+    mixFlight(s);
+    soundEvents(events, s.width);
     updateHud(s);
+    feedback(events, s);
   }
   if (input.target || input.dx || input.dy) steered = true;
   if (steered || s.tick > TICK_HZ * 3) hideTip();
@@ -290,7 +282,7 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerup', e => {
   const contact = touches.get(e.pointerId);
   const steering = pilot?.id === e.pointerId ? pilot : undefined;
-  if (contact?.still && e.timeStamp - contact.start < 300) {
+  if (contact?.still && !steering?.moved && e.timeStamp - contact.start < 300) {
     if (run?.charge === 100) input.nova = true;
     else if (steering && !steering.moved && !keys.size) aim(e);
   }

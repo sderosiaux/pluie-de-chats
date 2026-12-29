@@ -109,6 +109,9 @@ describe('Risques et récompenses', () => {
       stepFlight(s);
     }
     expect(s.multiplier).toBe(5);
+    expect(s.events.filter(e => e.type === 'catch' && e.promoted)).toMatchObject([
+      { multiplier: 2 }, { multiplier: 3 }, { multiplier: 4 }, { multiplier: 5 },
+    ]);
     expect(s.events.filter(e => e.type === 'ready')).toHaveLength(1);
     expect(s.events.some(e => e.type === 'nova')).toBe(false);
   });
@@ -362,5 +365,86 @@ describe('Drones et boss', () => {
         expect(s.ended).toBe(true);
       }
     }
+  });
+});
+
+describe('Pilotage et figures', () => {
+  it('accélère dès le premier tick, freine en deux ticks et ne dépasse jamais la cible', () => {
+    const s = arena('cannon');
+    stepFlight(s, { dx: 1 });
+    const first = s.ship.vx;
+    expect(first).toBeGreaterThan(0);
+    advance(s, 3, { dx: 1 });
+    expect(s.ship.vx).toBeCloseTo(first * 4);
+    const right = s.ship.x;
+    stepFlight(s);
+    expect(s.ship.x).toBeGreaterThan(right);
+    stepFlight(s);
+    expect(s.ship.vx).toBe(0);
+    advance(s, 5, { dx: -1 });
+    const target = { x: s.ship.x - .01, y: s.ship.y };
+    stepFlight(s, { target });
+    expect(s.ship.x).toBe(target.x);
+    stepFlight(s, { target });
+    expect(s.ship.vx).toBe(0);
+  });
+
+  it('ne récompense le frôlement qu’à la sortie, une seule fois et dans la limite de la jauge', () => {
+    const s = createFlight(24, 1);
+    const bomb = drop('bomb', 1, 1.7, -6.5);
+    s.drops = [bomb];
+    s.charge = 95;
+    stepFlight(s);
+    expect(s.events).toHaveLength(0);
+    advance(s, 24);
+    expect(s).toMatchObject({ charge: 100, lives: 3, score: 0 });
+    expect(drainFlightEvents(s)).toMatchObject([{ type: 'graze', charge: 5 }, { type: 'ready' }]);
+    s.charge = 0;
+    bomb.vy = 5;
+    advance(s, 45);
+    expect(s.charge).toBe(0);
+    expect(s.events).toHaveLength(0);
+  });
+
+  it('ne récompense ni une collision ni un passage sous protection', () => {
+    const s = createFlight(24, 4);
+    s.drops = [drop('bomb', 1, 0, -5.25), drop('bomb', 2, 1.8, -6)];
+    advance(s, 36);
+    expect(s.lives).toBe(2);
+    expect(s.charge).toBe(0);
+    expect(s.events.map(e => e.type)).toEqual(['bomb']);
+  });
+
+  it('distingue les deux ailes, les jumeaux et le dernier instant avant la sortie', () => {
+    const s = createFlight(24, 2);
+    s.ship.y = -7.5;
+    s.drops = [drop('cat', 1, -1.18, -8.6), drop('cat', 2, 1.18, -8.6)];
+    stepFlight(s);
+    expect(s.events).toMatchObject([
+      { type: 'catch', wing: -1, by: 'ship', late: true, multiplier: 1 },
+      { type: 'catch', wing: 1, twin: 1, late: true, multiplier: 1 },
+    ]);
+    expect(s.score).toBe(200);
+  });
+
+  it('ne confond pas un sauvetage au laser ou par NOVA avec une figure de pilotage', () => {
+    const s = arena('laser');
+    s.drops = [drop('cat', 1, 1.1, -1), drop('cat', 2, -2, -9.6)];
+    stepFlight(s);
+    s.charge = 100;
+    stepFlight(s, { nova: true });
+    expect(s.events.filter(e => e.type === 'catch')).toMatchObject([
+      { by: 'laser', wing: 0, late: false }, { by: 'nova', wing: 0, late: false, twin: undefined },
+    ]);
+    expect(s.charge).toBe(0);
+  });
+
+  it('ne produit qu’un impact par cible et par rayon continu', () => {
+    const s = arena('laser');
+    s.drones.push(drone(0, 6));
+    advance(s, 15);
+    expect(s.events.filter(e => e.type === 'impact')).toMatchObject([
+      { id: -99, damage: 2, weapon: 'laser' },
+    ]);
   });
 });

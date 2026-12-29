@@ -56,7 +56,7 @@ function fire(s: Flight): void {
       emit(0, 0);
       break;
     case 'rocket':
-      emit(0, 12 + level);
+      emit(0, 7 + level);
       break;
   }
   s.nextShotTick = s.tick + cooldown[kind][level - 1];
@@ -72,6 +72,7 @@ function active(target: Target): boolean {
 }
 
 function guide(s: Flight, shot: Shot): void {
+  shot.vy = Math.min(12 + shot.level, shot.vy + 46 * DT);
   let target: Target | undefined;
   let best = Infinity;
   function consider(t: Target): void {
@@ -106,9 +107,9 @@ function intersects(shot: Shot, target: Target): boolean {
   return x * x + y * y <= 1;
 }
 
-function hit(shot: Shot, target: Target): void {
+function hit(s: Flight, shot: Shot, target: Target): void {
   if (!('hp' in target)) {
-    target.shot = true;
+    target.shot = shot;
     return;
   }
   if (shot.kind === 'laser') {
@@ -117,7 +118,12 @@ function hit(shot: Shot, target: Target): void {
     target.lastLaser = shot.id;
   }
   const heavy = shot.kind === 'laser' || shot.kind === 'rocket';
-  target.hp -= heavy ? shot.level + 1 : shot.kind === 'cannon' && shot.level === 3 ? 2 : 1;
+  const damage = heavy ? shot.level + 1 : shot.kind === 'cannon' && shot.level === 3 ? 2 : 1;
+  target.hp -= damage;
+  const dx = target.x - shot.x, dy = target.y - shot.y;
+  s.events.push({ type: 'impact', id: target.id, x: target.x, y: target.y, weapon: shot.kind, damage,
+    vx: shot.kind === 'rocket' ? dx * 6 : shot.vx - target.vx,
+    vy: shot.kind === 'rocket' ? dy * 6 : shot.vy - target.vy });
   target.hit = 12;
 }
 
@@ -125,11 +131,11 @@ function detonate(s: Flight, shot: Shot): void {
   const radius = 2.6 + (shot.level - 1) * Math.min(0.7, s.width * 0.04);
   const blast = (t: Target) => {
     const dx = t.x - shot.x, dy = t.y - shot.y;
-    if (active(t) && dx * dx + dy * dy <= radius * radius) hit(shot, t);
+    if (active(t) && dx * dx + dy * dy <= radius * radius) hit(s, shot, t);
   };
   for (const d of s.drones) blast(d);
   for (const d of s.drops) blast(d);
-  s.events.push({ type: 'blast', variant: 2, id: shot.id, x: shot.x, y: shot.y, points: 0, damage: false });
+  s.events.push({ type: 'blast', variant: 2, id: shot.id, x: shot.x, y: shot.y, vx: shot.vx, vy: shot.vy, points: 0, damage: false });
 }
 
 function impact(s: Flight, shot: Shot): boolean {
@@ -138,7 +144,7 @@ function impact(s: Flight, shot: Shot): boolean {
     for (const t of targets) {
       if (!intersects(shot, t)) continue;
       if (shot.kind === 'rocket') detonate(s, shot);
-      else hit(shot, t);
+      else hit(s, shot, t);
       if (shot.kind !== 'laser') return true;
     }
   }

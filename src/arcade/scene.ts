@@ -3,8 +3,10 @@ import {
   MathUtils, PerspectiveCamera, Points, PointsMaterial, Scene, Sprite, SpriteMaterial,
   WebGLRenderer,
 } from 'three';
-import { EXIT, type Drop, type Flight, type FlightEvent } from '../sim/flight';
-import { createBomb, createKitten, createShip, createStar } from './models';
+import { EXIT, speedX, SPEED_Y, type Drop, type Flight, type FlightEvent } from '../sim/flight';
+import { createBomb, createStar, Kitten } from './models';
+import { Pilot, Landing, falling } from './actors';
+import { NOVA_PULL, WAVE_SPEED } from './timing';
 import { Effects } from './effects';
 import { Arsenal } from './arsenal';
 
@@ -59,11 +61,13 @@ export class SkyScene {
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(35, 1, .1, 90);
   private readonly renderer: WebGLRenderer;
-  private readonly ship = createShip();
+  private readonly pilot = new Pilot();
+  private readonly ship = this.pilot.model;
   private readonly arsenal = new Arsenal(this.scene, this.ship);
   private readonly fx = new Effects(this.scene);
   private readonly figures = new Map<number, Group>();
-  private readonly rescues: { kitten: Group; x: number; y: number; age: number }[] = [];
+  private readonly rescues: Landing[] = [];
+  private readonly swept: { figure: Group; delay: number }[] = [];
   private readonly dust = air();
   private readonly sky = document.querySelector<HTMLElement>('#sky')!;
   private readonly halos = {
@@ -71,9 +75,13 @@ export class SkyScene {
     star: new SpriteMaterial({ map: this.dust.material.map, color: 0xfff242, depthWrite: false }),
     bomb: new SpriteMaterial({ map: this.dust.material.map, color: 0xff4e2b, depthWrite: false }),
   };
-  private roll = 0;
+  private readonly flash = new Sprite(new SpriteMaterial({
+    map: this.dust.material.map, color: 0xfffbe3, transparent: true, depthWrite: false,
+  }));
   private jolt = 0;
-  private pulse = 0;
+  private direction = 0;
+  private novaAge = 1;
+  private speed = 0;
   private pan = 0;
   private lift = 0;
   private time = 0;
@@ -86,7 +94,7 @@ export class SkyScene {
     key.position.set(-5, 8, 6);
     const rim = new DirectionalLight(0xffefbc, 3);
     rim.position.set(4, 4, -5);
-    this.scene.add(new HemisphereLight(0xfffaff, 0x9cbcff, 2), key, rim, this.ship, this.dust);
+    this.scene.add(new HemisphereLight(0xfffaff, 0x9cbcff, 2), key, rim, this.ship, this.dust, this.flash);
   }
 
   resize(): void {
@@ -97,43 +105,80 @@ export class SkyScene {
     this.camera.fov = MathUtils.radToDeg(2 * Math.atan(h / (2 * unit * distance)));
     this.camera.setViewOffset(w, h, 0, h / 2 - centerY, w, h);
     this.fx.reset();
+    this.clearRescues();
+    this.novaAge = 1;
   }
 
   reset(): void {
     for (const obj of this.figures.values()) this.scene.remove(obj);
     this.figures.clear();
-    for (const rescue of this.rescues) this.scene.remove(rescue.kitten);
-    this.rescues.length = 0;
+    this.clearRescues();
+    this.pilot.reset();
     this.arsenal.reset();
     this.fx.reset();
-    this.jolt = this.roll = this.pulse = this.pan = this.lift = this.time = 0;
+    this.jolt = this.speed = this.pan = this.lift = this.time = 0;
+    this.novaAge = 1;
+    this.flash.visible = false;
     this.sky.style.setProperty('--pan', '0');
     this.sky.style.setProperty('--lift', '0');
     this.sky.style.filter = '';
   }
 
-  event(e: FlightEvent): void {
-    this.fx.onEvent(e);
+  private clearRescues() {
+    for (const rescue of this.rescues) this.scene.remove(rescue.cat);
+    for (const entry of this.swept) this.scene.remove(entry.figure);
+    this.rescues.length = this.swept.length = 0;
+  }
+
+  events(events: FlightEvent[]): void {
     if (reduced.matches) return;
-    if (e.type === 'catch') {
-      const kitten = this.figures.get(e.id);
-      if (kitten) {
+    const nova = events.find(e => e.type === 'nova');
+    for (const e of events) {
+      // La simulation sauve tout au même tick. La lumière, elle, se propage
+      // à partir du lieu du déclenchement, même si le pilote s'est déplacé.
+      const delay = nova && 'x' in e ? NOVA_PULL + Math.hypot(e.x - nova.x, e.y - nova.y) / WAVE_SPEED : 0;
+      this.fx.onEvent(e, delay);
+      this.arsenal.event(e, delay);
+      if (e.type === 'catch') {
+        const cat = this.figures.get(e.id);
+        if (!(cat instanceof Kitten)) continue;
         this.figures.delete(e.id);
-        this.rescues.push({ kitten, x: e.x, y: e.y, age: 0 });
+        this.pilot.catch(e);
+        const landing = new Landing(cat, e, delay);
+        const twin = e.twin && this.rescues.find(r => r.event.id === e.twin);
+        if (twin) landing.pair(twin);
+        this.rescues.push(landing);
       }
-    }
-    if (e.type === 'bomb' || (e.type === 'miss' && e.damage)) this.jolt = .26;
-    if (e.type === 'nova') this.pulse = 1;
-    if (e.type === 'wave') {
-      const hue = [0, 17, -11, 32][(e.wave - 1) % 4];
-      this.sky.style.filter = `hue-rotate(${hue}deg)`;
+      if (delay && (e.type === 'blast' || e.type === 'star')) {
+        const figure = this.figures.get(e.id);
+        if (figure) {
+          this.figures.delete(e.id);
+          this.swept.push({ figure, delay });
+        }
+      }
+      if (e.type === 'bomb' && e.damage) {
+        this.jolt = Math.min(.34, .14 + Math.hypot(e.vx, e.vy) * .01);
+        this.direction = Math.atan2(e.vy, e.vx);
+      }
+      if (e.type === 'kill' && e.variant && !nova) {
+        this.jolt = .28;
+        this.direction = Math.atan2(e.vy, e.vx);
+      }
+      if (e.type === 'nova') {
+        this.novaAge = 0;
+        this.flash.position.set(e.x, e.y, -.5);
+      }
+      if (e.type === 'wave') {
+        const hue = [0, 17, -11, 32][(e.wave - 1) % 4];
+        this.sky.style.filter = 'hue-rotate(' + hue + 'deg)';
+      }
     }
   }
 
-  private place(d: Drop): void {
+  private place(d: Drop, ship: Flight['ship']): void {
     let figure = this.figures.get(d.id);
     if (!figure) {
-      figure = d.kind === 'cat' ? createKitten(d.variant) : d.kind === 'star' ? createStar() : createBomb();
+      figure = d.kind === 'cat' ? new Kitten(d.variant) : d.kind === 'star' ? createStar() : createBomb();
       const light = new Sprite(this.halos[d.kind]);
       light.position.z = -.65;
       light.scale.setScalar(d.kind === 'star' ? 3.4 : 2.9);
@@ -141,6 +186,7 @@ export class SkyScene {
       this.figures.set(d.id, figure);
       this.scene.add(figure);
     }
+    if (figure instanceof Kitten) falling(figure, d, ship, this.time, reduced.matches);
     const dive = reduced.matches ? 0 : MathUtils.smoothstep(d.y, 7.5, 10.9);
     // Les nouveaux arrivants quittent la profondeur avant d'atteindre le pilote.
     const depth = 1 + .28 * dive;
@@ -154,58 +200,80 @@ export class SkyScene {
     figure.scale.setScalar(arrival * (d.kind === 'star' ? 1 + wobble * .09 : 1.06));
   }
 
-  private land(s: Flight, dt: number): void {
+  private land(s: Flight, dt: number, roll: number): void {
     for (let i = this.rescues.length - 1; i >= 0; i--) {
       const r = this.rescues[i];
-      const t = Math.min(1, (r.age += dt) / (this.pulse > .25 ? .4 : .24));
-      if (t >= 1) {
-        this.scene.remove(r.kitten);
+      if (r.update(s, dt, roll)) {
+        this.scene.remove(r.cat);
         this.rescues.splice(i, 1);
-        continue;
       }
-      const lift = Math.sin(Math.PI * t);
-      const x = MathUtils.lerp(r.x, s.ship.x, t * t);
-      const y = MathUtils.lerp(r.y, s.ship.y, t * t);
-      r.kitten.position.set(x, y + lift, 1 + 2.4 * lift);
-      r.kitten.rotation.y = 2 * Math.PI * t;
-      r.kitten.scale.setScalar(1 - t * t);
     }
+    for (let i = this.swept.length - 1; i >= 0; i--) {
+      const entry = this.swept[i];
+      entry.delay -= dt;
+      if (entry.delay > 0) continue;
+      this.scene.remove(entry.figure);
+      this.swept.splice(i, 1);
+    }
+  }
+
+  private frameCamera(s: Flight, dt: number, quiet: boolean) {
+    const velocity = Math.hypot(s.ship.vx / speedX(s.width), s.ship.vy / SPEED_Y);
+    this.speed = quiet ? 0 : MathUtils.damp(this.speed, velocity, 7, dt);
+    this.novaAge = quiet ? 1 : Math.min(1, this.novaAge + dt);
+    const t = this.novaAge - NOVA_PULL;
+    const pull = t < 0 ? -Math.sin(Math.PI * this.novaAge / NOVA_PULL) : 0;
+    const burst = t < 0 || this.novaAge === 1 ? 0 : Math.sin(t * 12) * Math.exp(-t * 6);
+    this.flash.visible = t >= 0 && t < .21;
+    if (this.flash.visible) {
+      this.flash.scale.setScalar(19 + t * 120);
+      this.flash.material.opacity = .92 * (1 - t / .21);
+    }
+    if (t >= 0 && t < dt) {
+      this.jolt = .18;
+      this.direction = Math.PI / 2;
+    }
+    this.jolt = quiet ? 0 : this.jolt * Math.exp(-dt * 13);
+    const shake = this.jolt * Math.cos(this.time * 92);
+    const cross = this.jolt * .44 * Math.sin(this.time * 75);
+    // Travelling compensé : la focale change avec la vitesse, mais un pixel
+    // au sol garde ses coordonnées de visée et la jauge reste sur le pilote.
+    const z = distance - this.speed * 3.5;
+    this.camera.fov = MathUtils.radToDeg(2 * Math.atan(view.h / (2 * view.unit * z)));
+    this.camera.updateProjectionMatrix();
+    this.camera.position.set(shake * Math.cos(this.direction) - cross * Math.sin(this.direction),
+      shake * Math.sin(this.direction) + cross * Math.cos(this.direction), z + pull * .95 + burst * 3.8);
   }
 
   render(s: Flight, dt: number): void {
     const quiet = reduced.matches;
     this.time = quiet ? 0 : this.time + dt;
-    this.roll = quiet ? 0 : MathUtils.damp(this.roll, -s.ship.vx * .012, 14, dt);
+    const roll = this.pilot.fly(s, this.time, dt, quiet);
+    this.frameCamera(s, dt, quiet);
     this.pan = quiet ? 0 : MathUtils.damp(this.pan, s.ship.x / s.width, 3, dt);
     this.lift = quiet ? 0 : MathUtils.damp(this.lift, (s.ship.y + 7.5) / 14, 3, dt);
     this.sky.style.setProperty('--pan', this.pan.toFixed(4));
     this.sky.style.setProperty('--lift', this.lift.toFixed(4));
-    this.ship.position.set(s.ship.x, s.ship.y, 0);
-    this.ship.rotation.set(.12 - s.ship.vy * .009, -s.ship.x * .018 - this.roll * .6, this.roll);
-    this.ship.visible = quiet || !s.invulnerable || s.invulnerable % 18 > 4;
     for (const [id, obj] of this.figures) {
       if (!s.drops.some(d => d.id === id)) {
         this.scene.remove(obj);
         this.figures.delete(id);
       }
     }
-    for (const d of s.drops) this.place(d);
-    this.land(s, dt);
+    for (const d of s.drops) this.place(d, s.ship);
+    if (quiet) this.clearRescues();
+    else this.land(s, dt, roll);
     this.dust.position.x = -this.pan * 6;
     const dots = this.dust.geometry.attributes.position;
     if (!quiet) {
       for (let i = 0; i < dots.count; i++) {
-        const y = dots.getY(i) - dt * (1.6 + i % 5);
+        const y = dots.getY(i) - dt * (1.6 + i % 5 + this.speed * 6);
         dots.setY(i, y < -21 ? y + 42 : y);
       }
       dots.needsUpdate = true;
     }
-    this.jolt = Math.max(0, this.jolt - dt);
-    this.pulse = Math.max(0, this.pulse - dt * 1.6);
-    this.camera.position.set(this.jolt * Math.cos(this.time * 95), this.jolt * Math.sin(this.time * 82),
-      distance + this.pulse * Math.sin((1 - this.pulse) * 6) * 2.6);
     this.arsenal.update(dt, s);
-    this.fx.update(dt, s, this.roll);
+    this.fx.update(dt, s, roll);
     this.renderer.render(this.scene, this.camera);
   }
 }

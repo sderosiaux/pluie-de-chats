@@ -11,7 +11,7 @@ const ink = 0x201834, snow = 0xfffbeb, pink = 0xff6581, gold = 0xffbd19;
 const navy = 0x172046, red = 0xf21d3f, aqua = 0x16e1ff;
 const vinyl = new MeshStandardMaterial({ vertexColors: true, roughness: 0.47 });
 
-// Un seul mesh par figurine. Les couleurs linéaires par sommet évitent une texture
+// Un seul mesh par articulation. Les couleurs linéaires par sommet évitent une texture
 // et un appel de dessin par détail, même quand la scène est remplie de chats.
 export class Sculpt {
   private parts: BufferGeometry[] = [];
@@ -135,7 +135,7 @@ function face(p: Sculpt, variant: number, pilot = false): void {
   }, 30, 12);
 
   for (const s of sides) {
-    ear(p, s, variant === 1 && s < 0 ? stripe : base);
+    if (!pilot) ear(p, s, variant === 1 && s < 0 ? stripe : base);
     if (variant !== 1 && variant !== 3) {
       for (const y of [0.16, -0.05]) {
         fur(p, stripe, s * 1.45 - 0.51, s * 1.45 + 0.51,
@@ -182,39 +182,53 @@ function goggles(p: Sculpt): void {
   }
 }
 
-export function createKitten(variant: number): Group {
-  const id = Math.abs(Math.trunc(variant)) % coats.length;
-  return figurine('chat-' + id, p => {
-    const { base, collar } = coats[id];
-    face(p, id);
-    p.oval(base, [0, -0.482, -0.013], [0.448, 0.413, 0.364], 0, 0, 18);
-    p.oval(snow, [0, -0.565, 0.184], [0.346, 0.31, 0.234]);
-    p.oval(collar, [0, -0.364, 0.024], [0.488, 0.114, 0.395]);
-    p.oval(gold, [0, -0.458, 0.434], [0.1, 0.107, 0.096]);
-    p.cord(id === 1 ? coats[id].stripe : base, 0.097,
-      [0.28, -0.61, -0.21], [0.61, -0.69, -0.33], [0.773, -0.463, -0.258]);
-    p.oval(snow, [0.773, -0.463, -0.258], [0.1, 0.128, 0.11]);
-    for (const s of sides) {
-      p.oval(snow, [0.278 * s, -0.811, 0.126], [0.185, 0.158, 0.212], s * 0.45);
-      p.oval(base, [s * 0.479, -0.414, 0.08], [0.308, 0.137, 0.162], s * 0.42);
-      p.oval(snow, [s * 0.712, -0.312, 0.239], [0.172, 0.174, 0.164]);
-      p.oval(pink, [s * 0.712, -0.347, 0.389], [0.083, 0.064, 0.025]);
+// Les points d'attache restent locaux à la figurine. Les géométries sont
+// partagées entre toutes les instances d'une même robe.
+function joint(name: string, pivot: Point, build: (p: Sculpt) => void) {
+  const part = figurine(name, build);
+  part.position.set(...pivot);
+  part.children[0].position.set(-pivot[0], -pivot[1], -pivot[2]);
+  return part;
+}
+
+export class Kitten extends Group {
+  readonly head: Group;
+  readonly paws: Group[];
+  readonly tail: Group;
+
+  constructor(variant: number) {
+    super();
+    const id = variant % coats.length;
+    const { base, collar, stripe } = coats[id];
+    const name = 'chat-' + id;
+    this.head = joint(name + '-tête', [0, -.21, 0], p => face(p, id));
+    this.tail = joint(name + '-queue', [.28, -.61, -.21], p => {
+      p.cord(id === 1 ? stripe : base, .097,
+        [.28, -.61, -.21], [.61, -.69, -.33], [.773, -.463, -.258]);
+      p.oval(snow, [.773, -.463, -.258], [.1, .128, .11]);
+    });
+    const body = figurine(name, p => {
+      p.oval(base, [0, -.482, -.013], [.448, .413, .364], 0, 0, 18);
+      p.oval(snow, [0, -.565, .184], [.346, .31, .234]);
+      p.oval(collar, [0, -.364, .024], [.488, .114, .395]);
+      p.oval(gold, [0, -.458, .434], [.1, .107, .096]);
+      for (const s of sides) p.oval(snow, [.278 * s, -.811, .126], [.185, .158, .212], s * .45);
+    });
+    this.paws = sides.map(s => joint(name + '-patte' + s, [s * .29, -.49, .05], p => {
+      p.oval(base, [s * .479, -.414, .08], [.308, .137, .162], s * .42);
+      p.oval(snow, [s * .712, -.312, .239], [.172, .174, .164]);
+      p.oval(pink, [s * .712, -.347, .389], [.083, .064, .025]);
       for (const n of [-1, 0, 1]) {
-        p.oval(pink, [s * 0.712 + n * 0.076, -0.23 - Math.abs(n) * 0.024, 0.382], [0.029, 0.037, 0.02], -n * 0.45, 0, 8);
+        p.oval(pink, [s * .712 + n * .076, -.23 - Math.abs(n) * .024, .382], [.029, .037, .02], -n * .45, 0, 8);
       }
-    }
-  });
+    }));
+    this.add(body, this.head, this.tail, ...this.paws);
+  }
 }
 
 function ship(p: Sculpt): void {
-  // Le foulard et les pattes passent devant le bord du cockpit.
-  const pilot = new Sculpt();
-  face(pilot, 0, true);
-  p.insert(pilot.finish().scale(0.78, 0.78, 0.78).translate(0, 0.338, 0.074));
   p.oval(red, [0, 0.04, 0.21], [0.509, 0.125, 0.424]);
   p.oval(red, [-0.499, 0.055, 0.25], [0.216, 0.148, 0.208]);
-  p.oval(red, [-0.877, 0.185, 0.092], [0.436, 0.107, 0.072], -0.31);
-  p.oval(0xc21437, [-0.868, 0.094, 0.119], [0.378, 0.076, 0.063], -0.082);
   p.oval(navy, [0, -0.469, 0], [0.934, 0.335, 0.657], 0, 0, 24);
   p.oval(red, [0, -0.341, 0], [1.128, 0.41, 0.798], 0, 0, 28);
   p.oval(snow, [0, -0.192, 0], [1.13, 0.237, 0.816], 0, 0, 28);
@@ -247,8 +261,21 @@ function ship(p: Sculpt): void {
   }
 }
 
-export function createShip(): Group {
-  return figurine('sauveteur', ship);
+export class Ship extends Group {
+  readonly head = figurine('pilote', p => face(p, 0, true));
+  readonly ears = sides.map(s => joint('oreille' + s, [s * .46, .5, 0], p => ear(p, s, coats[0].base)));
+  readonly scarf = joint('foulard', [-.5, .09, .25], p => {
+    p.oval(red, [-.877, .185, .092], [.436, .107, .072], -.31);
+    p.oval(0xc21437, [-.868, .094, .119], [.378, .076, .063], -.082);
+  });
+
+  constructor() {
+    super();
+    this.head.scale.setScalar(.78);
+    this.head.position.set(0, .338, .074);
+    this.head.add(...this.ears);
+    this.add(figurine('sauveteur', ship), this.head, this.scarf);
+  }
 }
 
 export function createBomb(): Group {

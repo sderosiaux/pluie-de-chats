@@ -1,15 +1,29 @@
-import type { Weapon } from '../sim/flight';
+import { NOVA_PULL } from './timing';
+import type { Flight, FlightEvent, Weapon } from '../sim/flight';
 import { id as track, duration, pad } from './music.json';
 
-const effects = ['click', 'catch', 'star', 'bomb', 'nova', 'ready'] as const;
-type Effect = typeof effects[number];
+const effects = ['click', 'star', 'bomb', 'nova', 'ready'] as const;
+type Effect = typeof effects[number] | 'catch';
+
+// Dans l'ordre des robes. Le début de chaque prise est calé sur l'attaque
+// du miaulement et les niveaux tiennent compte du timbre de chaque chat.
+const meows = [
+  { id: 'catch-trill',  pitch: .98, offset: .012, volume: 1,   treble: -2 },
+  { id: 'catch-maow',   pitch: .84, offset: .032, volume: .73, treble: -4 },
+  { id: 'catch-chirp',  pitch: .91, offset: .022, volume: .88, treble: -3 },
+  { id: 'catch-murmur', pitch: .94, offset: .056, volume: .94, treble: -2 },
+  { id: 'catch',        pitch: .68, offset: .015, volume: .92, treble: -6 },
+];
+const recentMeows: typeof meows = [];
+const clips = [...effects, ...meows.map(voice => voice.id)];
 
 let context: AudioContext | undefined;
 let enabled = true;
 let generation = 0;
 const samples = new Map<string, Promise<AudioBuffer | null>>();
 const active = new Set<AudioScheduledSourceNode>();
-const lastPlayed = new Map<Effect, number>();
+const nextAllowed = new Map<string, number>();
+let sounds: GainNode | undefined;
 
 async function load(ctx: AudioContext, id: string): Promise<AudioBuffer | null> {
   try {
@@ -28,8 +42,34 @@ const levels = { menu: .35, playing: .48, shop: .3, paused: .12, over: .28, hidd
 type MusicState = keyof typeof levels;
 let state: MusicState = 'menu';
 let musicEnabled = true;
-let music: { source: AudioBufferSourceNode; gain: GainNode; origin: number } | undefined;
-let playhead = 0;
+let music: {
+  source: AudioBufferSourceNode; gain: GainNode; origin: number;
+  body: BiquadFilterNode; air: BiquadFilterNode; echo: GainNode; duck: GainNode;
+} | undefined;
+// Attaque de grosse caisse mesurée dans la boucle de 128 temps de Ciel en fête.
+const beat = duration / 128, downbeat = .11;
+let heat = 0, boss = false, playhead = 0;
+
+function arrange(ctx: AudioContext) {
+  if (!music) return;
+  const t = ctx.currentTime;
+  const playing = state === 'playing';
+  const drive = playing ? heat : 0;
+  const battle = playing && boss;
+  music.gain.gain.setTargetAtTime(levels[state] - .06 * drive, t, .065);
+  music.body.gain.setTargetAtTime((battle ? 3.2 : 0) + drive * 1.7, t, .21);
+  music.air.gain.setTargetAtTime(playing ? drive * 4 - 1 : -3, t, .24);
+  music.echo.gain.setTargetAtTime(playing ? (battle ? .14 : .085) * drive : 0, t, .25);
+}
+
+export function mixFlight(s: Flight) {
+  const next = (s.multiplier - 1) / 4;
+  const duel = s.drones.some(d => d.boss);
+  if (next === heat && duel === boss) return;
+  heat = next;
+  boss = duel;
+  if (context) arrange(context);
+}
 
 function mix(): void {
   const ctx = context;
@@ -44,7 +84,7 @@ function mix(): void {
     return;
   }
   if (music) {
-    music.gain.gain.setTargetAtTime(levels[state], ctx.currentTime, .065);
+    arrange(ctx);
     return;
   }
   if (!samples.has(track)) samples.set(track, load(ctx, track));
@@ -58,11 +98,20 @@ function mix(): void {
     // d'encodage éventuel du décodeur ne peut donc introduire de blanc.
     source.loopStart = pad;
     source.loopEnd = pad + duration;
-    source.connect(gain).connect(ctx.destination);
+    const body = ctx.createBiquadFilter(), air = ctx.createBiquadFilter();
+    body.type = 'lowshelf';
+    body.frequency.value = 165;
+    air.type = 'highshelf';
+    air.frequency.value = 3800;
+    const echo = ctx.createGain(), delay = ctx.createDelay(), duck = ctx.createGain();
+    echo.gain.value = 0;
+    delay.delayTime.value = beat * .75;
+    source.connect(body).connect(air).connect(gain).connect(duck).connect(ctx.destination);
+    air.connect(delay).connect(echo).connect(gain);
     const now = ctx.currentTime;
     gain.gain.setValueAtTime(0, now);
-    gain.gain.setTargetAtTime(levels[state], now, .026);
-    music = { source, gain, origin: now - playhead };
+    music = { source, gain, body, air, echo, duck, origin: now - playhead };
+    arrange(ctx);
     source.start(now, pad + playhead);
   });
 }
@@ -73,6 +122,13 @@ export function setMusicEnabled(on: boolean): void {
 }
 
 export function setMusicState(next: MusicState): void {
+  if (context && next !== 'playing') {
+    for (const bus of [sounds, music?.duck]) {
+      bus?.gain.cancelScheduledValues(context.currentTime);
+      bus?.gain.setTargetAtTime(1, context.currentTime, .01);
+    }
+    if (state === 'playing') stopSounds();
+  }
   state = next;
   mix();
 }
@@ -81,8 +137,12 @@ export function unlockAudio(): void {
   if (typeof AudioContext === 'undefined') return;
   try {
     context ??= new AudioContext({ latencyHint: 'interactive' });
+    if (!sounds) {
+      sounds = context.createGain();
+      sounds.connect(context.destination);
+    }
     if (context.state !== 'running') void context.resume().catch(() => {});
-    for (const id of effects) {
+    for (const id of clips) {
       if (!samples.has(id)) samples.set(id, load(context, id));
     }
     mix();
@@ -93,61 +153,157 @@ export function unlockAudio(): void {
 
 export function setSoundEnabled(on: boolean): void {
   enabled = on;
-  if (on) return;
+  if (!on) stopSounds();
+}
+
+function stopSounds() {
   generation++;
   for (const source of active) source.stop();
   active.clear();
-  lastPlayed.clear();
+  nextAllowed.clear();
 }
 
-// Des impulsions courtes et discrètes laissent la place aux sons de sauvetage.
-const shots = {
-  cannon: [680, 185, .082],
-  spread: [420, 112, .13],
-  laser: [1320, 195, .2],
-  rocket: [84, 380, .24],
-} as const;
-
-export function playShot(weapon: Weapon): void {
-  const ctx = context;
-  if (!ctx || !enabled || ctx.state !== 'running') return;
-  const [start, end, length] = shots[weapon];
-  const pulse = ctx.createOscillator(), volume = ctx.createGain();
-  const t = ctx.currentTime;
-  pulse.type = weapon === 'spread' || weapon === 'rocket' ? 'triangle' : 'sine';
-  pulse.frequency.setValueAtTime(start, t);
-  pulse.frequency.exponentialRampToValueAtTime(end, t + length);
-  volume.gain.setValueAtTime(0, t);
-  volume.gain.linearRampToValueAtTime(.048, t + .004);
-  volume.gain.exponentialRampToValueAtTime(.0001, t + length);
-  pulse.connect(volume).connect(ctx.destination);
-  active.add(pulse);
-  pulse.onended = () => active.delete(pulse);
-  pulse.start(t);
-  pulse.stop(t + length);
+// N'écarter que les prises effectivement entendues. La robe reste prioritaire
+// sauf si elle ferait répéter l'un des deux derniers miaulements.
+function chooseMeow(coat: number) {
+  const available = meows.filter(voice => samples.has(voice.id));
+  const fresh = available.filter(voice => !recentMeows.includes(voice));
+  if (fresh.includes(meows[coat])) return meows[coat];
+  if (fresh.length) return fresh[Math.floor(Math.random() * fresh.length)];
+  return recentMeows.find(voice => available.includes(voice));
 }
 
-export function playSound(id: Effect, level = 1): void {
-  const ctx = context, sample = samples.get(id);
-  if (!enabled || !ctx || !sample) return;
-  const request = generation, start = performance.now();
+interface Voice {
+  volume?: number;
+  rate?: number;
+  pan?: number;
+  delay?: number;
+  group?: string;
+  coat?: number;
+}
+
+export function playSound(id: Effect, { volume = 1, rate = 1, pan = 0, delay = 0, group = id, coat = 0 }: Voice = {}): void {
+  const ctx = context, output = sounds;
+  if (!enabled || !ctx || !output) return;
+  const voice = id === 'catch' ? chooseMeow(coat) : undefined;
+  const sample = samples.get(voice?.id ?? id);
+  if (!sample) return;
+  const request = generation, start = ctx.currentTime;
   void sample.then(buffer => {
-    if (!buffer || request !== generation || performance.now() - start > 250) return;
-    // Les jumeaux et la supernova peuvent envoyer plusieurs prises au même tick.
-    const last = lastPlayed.get(id) ?? -Infinity;
-    if (ctx.currentTime - last < 0.045) return;
-    lastPlayed.set(id, ctx.currentTime);
+    if (!buffer || request !== generation || ctx.currentTime - start > .25) return;
+    const when = Math.max(ctx.currentTime, start + delay);
+    if (when < (nextAllowed.get(group) ?? 0)) return;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    if (id === 'catch') source.playbackRate.value = 0.94 + Math.random() * 0.2;
-    if (level === 1) source.connect(ctx.destination);
-    else {
-      const volume = ctx.createGain();
-      volume.gain.value = level;
-      source.connect(volume).connect(ctx.destination);
+    const level = ctx.createGain();
+    const offset = voice?.offset ?? 0;
+    const speed = voice ? voice.pitch * (.97 + Math.random() * .06) : rate;
+    source.playbackRate.value = speed;
+    if (voice) {
+      recentMeows.push(voice);
+      if (recentMeows.length > 2) recentMeows.shift();
+      const warmth = ctx.createBiquadFilter();
+      warmth.type = 'highshelf';
+      warmth.frequency.value = 2000;
+      warmth.gain.value = voice.treble;
+      source.connect(warmth).connect(level);
+      level.gain.setValueAtTime(0, when);
+      level.gain.linearRampToValueAtTime(volume * voice.volume, when + .008);
+    } else {
+      level.gain.value = volume;
+      source.connect(level);
     }
+    // Même un miaulement grave et long doit finir avant le suivant.
+    nextAllowed.set(group, when + (voice ? Math.max(.4, (buffer.duration - offset) / speed) : .042));
+    if (pan && ctx.createStereoPanner) {
+      const space = ctx.createStereoPanner();
+      space.pan.value = Math.max(-.8, Math.min(.8, pan));
+      level.connect(space).connect(output);
+    } else level.connect(output);
     active.add(source);
     source.onended = () => active.delete(source);
-    source.start();
+    source.start(when, offset);
   });
+}
+
+// Prises locales réutilisées à des vitesses différentes. Le tir automatique
+// reste sous le niveau des sauvetages et des avertissements.
+export function playShot(weapon: Weapon, pan: number, level: number): void {
+  const pitch = 1 + .025 * (level - 1) + (Math.random() - .5) * .065;
+  const group = 'shot';
+  switch (weapon) {
+    case 'cannon':
+      playSound('click', { group, pan, rate: 1.56 * pitch, volume: .42 });
+      break;
+    case 'spread':
+      for (const side of [-1, 1]) {
+        playSound('click', { group: group + side, pan: pan + side * .21, rate: (.98 + .11 * side) * pitch,
+          volume: .38, delay: side < 0 ? 0 : .018 });
+      }
+      break;
+    case 'laser':
+      playSound('ready', { group, pan, rate: 1.72 * pitch, volume: .22 });
+      break;
+    case 'rocket':
+      playSound('bomb', { group, pan, rate: 1.75 * pitch, volume: .12 });
+      playSound('ready', { group: 'ignition', pan, rate: .67 * pitch, volume: .14, delay: .035 });
+      break;
+  }
+}
+
+function supernova() {
+  if (!context) return;
+  const now = context.currentTime;
+  const release = now + NOVA_PULL;
+  for (const bus of [sounds, music?.duck]) {
+    if (!bus) continue;
+    const gain = bus.gain;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(1, now);
+    gain.linearRampToValueAtTime(0, release - .1);
+    if (bus === music?.duck && music) {
+      const origin = music.origin + downbeat;
+      const beatIn = origin + beat * Math.ceil((release + .18 - origin) / beat);
+      gain.setValueAtTime(0, beatIn - .025);
+      gain.linearRampToValueAtTime(1, beatIn);
+    } else gain.setValueAtTime(1, release);
+  }
+  playSound('nova', { delay: NOVA_PULL, volume: .91 });
+}
+
+export function soundEvents(events: FlightEvent[], width: number) {
+  if (events.some(e => e.type === 'nova')) return supernova();
+  for (const e of events) {
+    if (!('x' in e)) continue;
+    const pan = 1.25 * e.x / width;
+    const variation = 1 + (Math.random() - .5) * .075;
+    switch (e.type) {
+      case 'catch': {
+        const volume = e.late ? .94 : e.by === 'ship' ? .88 : .74;
+        playSound('catch', { coat: e.variant, pan, volume });
+        if (e.twin) {
+          for (const ratio of [1, 1.25, 1.5]) {
+            playSound('star', { group: 'duo' + ratio, rate: ratio, volume: .29, pan, delay: .18 });
+          }
+        } else if (e.late || e.promoted) {
+          playSound('star', { group: 'tier', rate: variation, volume: .5, pan, delay: .07 });
+        }
+        break;
+      }
+      case 'impact':
+        playSound('click', { group: 'impact', rate: .76 * variation, pan, volume: .35 + .1 * e.damage });
+        break;
+      case 'kill':
+        playSound('bomb', { group: 'kill', rate: e.variant ? .76 : 1.14 * variation, volume: e.variant ? .88 : .56, pan });
+        if (e.variant) playSound('bomb', { group: 'cascade', rate: 1.32, volume: .42, pan, delay: .18 });
+        break;
+      case 'graze': playSound('star', { group: 'graze', rate: 1.65 * variation, volume: .45, pan }); break;
+      case 'star': playSound('star', { rate: variation, pan }); break;
+      case 'ready': playSound('ready'); break;
+      case 'blast': playSound('bomb', { group: 'blast', volume: .26, rate: 1.28 * variation, pan }); break;
+      case 'bomb':
+        if (e.damage) playSound('bomb', { pan, rate: .92 * variation });
+        break;
+    }
+  }
 }

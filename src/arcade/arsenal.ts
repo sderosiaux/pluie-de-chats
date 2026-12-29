@@ -3,7 +3,7 @@ import {
   Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, Scene, Shape,
   TorusGeometry, Vector2, Vector3,
 } from 'three';
-import type { Drone, Flight, Shot, Weapon } from '../sim/flight';
+import type { Drone, Flight, FlightEvent, Shot, Weapon } from '../sim/flight';
 import { laserWidth, SHOT_ORIGIN_Y } from '../sim/weapons';
 import { Sculpt } from './models';
 
@@ -132,12 +132,13 @@ function weaponGeometry(kind: Weapon) {
 
 // Les dégradés sont portés par la géométrie. Le cœur blanc reste lisible
 // contre le ciel et le bord coloré se détache des nuages sans passe de bloom.
-function glow(kind: Weapon, form: 'trail' | 'beam' | 'flare'): BufferGeometry {
+const segments = 24;
+function glow(kind: Weapon, form: 'trail' | 'beam' | 'flare' | 'ray'): BufferGeometry {
   const key = kind + form;
   const cached = shapes.get(key);
   if (cached) return cached;
   const { shell, light, core } = paints[kind];
-  const plane = form === 'flare' ? new RingGeometry(0, .5, 24, 12) : new PlaneGeometry(1, 1, 24, 4);
+  const plane = form === 'flare' ? new RingGeometry(0, .5, 24, 12) : new PlaneGeometry(1, 1, segments, form === 'ray' ? 48 : 4);
   const position = plane.attributes.position;
   const colors = new BufferAttribute(new Float32Array(position.count * 4), 4);
   const tint = new Color();
@@ -173,21 +174,24 @@ function droneGeometry(boss: boolean) {
       p.oval(cream, [side * .218, -.274, .553], [.048, .081, .076], side * .164);
     }
     p.cord(pink, .024, [-.239, -.234, .609], [0, -.183, .664], [.239, -.234, .609]);
-    if (boss) {
-      const crown = new Shape();
-      crown.moveTo(-.338, .535);
-      crown.lineTo(-.462, .939);
-      crown.lineTo(-.184, .76);
-      crown.lineTo(0, 1.063);
-      crown.lineTo(.184, .76);
-      crown.lineTo(.462, .939);
-      crown.lineTo(.338, .535);
-      crown.closePath();
-      p.relief(0xffcb19, crown, [0, 0, -.125], .048, .267);
-      ring(p, gold, .565, .36, .056);
-      p.oval(pink, [0, .737, .19], [.087, .113, .062]);
-      for (const x of [-.46, 0, .46]) p.oval(gold, [x, x ? .939 : 1.063, .055], [.074, .074, .074]);
-    }
+  });
+}
+
+function crownGeometry() {
+  return model('couronne', p => {
+    const crown = new Shape();
+    crown.moveTo(-.338, .535);
+    crown.lineTo(-.462, .939);
+    crown.lineTo(-.184, .76);
+    crown.lineTo(0, 1.063);
+    crown.lineTo(.184, .76);
+    crown.lineTo(.462, .939);
+    crown.lineTo(.338, .535);
+    crown.closePath();
+    p.relief(0xffcb19, crown, [0, 0, -.125], .048, .267);
+    ring(p, gold, .565, .36, .056);
+    p.oval(pink, [0, .737, .19], [.087, .113, .062]);
+    for (const x of [-.46, 0, .46]) p.oval(gold, [x, x ? .939 : 1.063, .055], [.074, .074, .074]);
   });
 }
 
@@ -204,11 +208,19 @@ class Enemy extends Group {
   private readonly blades = sides.map(() => new Mesh(propeller(), enamel));
   private readonly bar: Mesh;
   private readonly warning = new Group();
+  private readonly crown?: Mesh;
+  private blow = 0;
+  private sway = 0;
+  private waveIn = 0;
 
   constructor(boss: boolean) {
     super();
     this.hull = new Mesh(droneGeometry(boss), enamel);
     this.add(this.hull);
+    if (boss) {
+      this.crown = new Mesh(crownGeometry(), enamel);
+      this.hull.add(this.crown);
+    }
     this.blades.forEach((blade, i) => {
       blade.position.set(sides[i] * .919, .485, 0);
       this.hull.add(blade);
@@ -236,13 +248,34 @@ class Enemy extends Group {
     this.scale.setScalar(boss ? 1.78 : 1);
   }
 
-  place(d: Drone, time: number, quiet: boolean) {
+  impact(vx: number, damage: number, delay: number) {
+    this.waveIn = delay;
+    this.blow = Math.min(1.5, damage * .4);
+    this.sway = Math.max(-1, Math.min(1, vx * .13));
+  }
+
+  detach(parent: Group) {
+    const parts = this.crown ? [...this.blades, this.crown] : this.blades;
+    for (const part of parts) parent.attach(part);
+    return parts;
+  }
+
+  place(d: Drone, time: number, dt: number, quiet: boolean) {
     this.position.set(d.x, d.y, d.boss ? -.85 : -.368);
-    this.hull.material = d.hit > 5 && !quiet ? hit : enamel;
-    this.hull.rotation.set(.09, -.021 * d.x, quiet ? 0 : -.025 * d.vx + .058 * Math.sin(time * 7 + d.id));
+    // La jauge et le recul du boss attendent le front de la supernova.
+    this.waveIn = quiet ? 0 : Math.max(0, this.waveIn - dt);
+    if (this.waveIn > 0) return;
+    this.hull.material = !quiet && (d.hit > 5 || this.blow > .85) ? hit : enamel;
+    this.blow = quiet ? 0 : this.blow * Math.exp(-dt * 12);
+    const wear = 1 - d.hp / d.maxHp;
+    const wobble = .058 * Math.sin(time * 7 + d.id) + wear * (.21 + .14 * Math.sin(time * 16));
+    this.hull.rotation.set(.09 + this.blow * .27, -.021 * d.x,
+      quiet ? 0 : -.025 * d.vx + wobble - this.blow * this.sway * .33);
+    this.hull.position.y = this.blow * .17;
     this.bar.scale.x = Math.max(0, d.hp / d.maxHp);
-    this.blades[0].rotation.y = time * 42;
-    this.blades[1].rotation.y = -time * 42;
+    this.blades[0].rotation.y = quiet ? 0 : this.blades[0].rotation.y + dt * 42 * (1 - .9 * wear);
+    this.blades[1].rotation.y = quiet ? 0 : this.blades[1].rotation.y - dt * 42 * (1 - .37 * wear);
+    if (this.crown) this.crown.rotation.z = quiet ? 0 : wobble * -.55;
     this.warning.visible = d.fireIn > 0 && d.fireIn <= 50;
     if (this.warning.visible) {
       for (const flare of this.warning.children) flare.scale.setScalar(quiet ? .7 : 1.03 + .26 * Math.sin(26 * time));
@@ -268,7 +301,7 @@ class Projectile extends Group {
 
   constructor(kind: Weapon) {
     super();
-    this.streak = new Mesh(glow(kind, kind === 'laser' ? 'beam' : 'trail'), luminous);
+    this.streak = new Mesh(glow(kind, kind === 'laser' ? 'ray' : 'trail'), luminous);
     this.halo = new Mesh(glow(kind, 'flare'), luminous);
     this.add(this.streak, this.halo);
     if (kind === 'laser') {
@@ -295,6 +328,17 @@ class Projectile extends Group {
       const width = laserWidth(level);
       const length = 17 - y;
       this.streak.scale.set(width * (2 + .184 * pulse), length, 1);
+      // Réfraction sur les bords du faisceau. Son axe de collision reste droit.
+      const { position, uv } = this.streak.geometry.attributes;
+      const stride = segments + 1;
+      for (let i = 0; i < position.count; i += stride) {
+        const ripple = time ? .046 * Math.sin(uv.getY(i) * length * 3.3 - time * 43) : 0;
+        for (let j = i; j < i + stride; j++) {
+          const x = uv.getX(j) - .5;
+          position.setX(j, x + ripple * Math.abs(x) * 2);
+        }
+      }
+      position.needsUpdate = true;
       this.streak.position.y = length / 2;
       this.halo.scale.setScalar(width * (2.45 + .25 * pulse));
       for (let i = 0; i < this.waves.length; i++) {
@@ -307,7 +351,7 @@ class Projectile extends Group {
       this.position.set(x, y, 0);
       this.rotation.z = Math.atan2(-shot.vx, shot.vy);
       this.scale.setScalar((kind === 'spread' ? .81 : 1) + (level - 1) * .059);
-      const tail = (rocket ? 1.1 : 1.44) + .16 * pulse;
+      const tail = Math.hypot(shot.vx, shot.vy) * (rocket ? .1 : .067) + .16 * pulse;
       this.streak.scale.set(rocket ? .56 : .86, tail, 1);
       this.streak.position.set(0, (rocket ? -.426 : 0) - tail / 2, -.104);
       this.halo.position.set(0, rocket ? -.453 : 0, -.227);
@@ -325,7 +369,7 @@ class Mount extends Group {
   private readonly side: number;
   private readonly tip: number;
 
-  constructor(kind: Weapon, side: number) {
+  constructor(private kind: Weapon, side: number) {
     super();
     this.side = side;
     this.tip = kind === 'laser' || kind === 'rocket' ? .96 : .695;
@@ -336,14 +380,17 @@ class Mount extends Group {
     this.add(this.barrel, this.arc, this.muzzle);
   }
 
-  fire(power: number, level: number, focus: Vector3) {
+  fire(power: number, level: number, focus: Vector3, time: number) {
     const scale = .511 + .043 * (level - 1);
     this.barrel.scale.setScalar(scale);
-    this.barrel.position.set(this.side * 1.253, .389 - power * .097, .063);
+    const spread = this.kind === 'spread', laser = this.kind === 'laser';
+    const recoil = laser ? .05 + .04 * Math.sin(time * 112) : this.kind === 'rocket' ? .29 : spread ? .175 : .115;
+    this.barrel.position.set(this.side * (1.253 + (spread ? .13 * power : 0)), .389 - recoil * power, .063);
+    this.barrel.rotation.z = this.side * (.196 + (spread ? .18 * power : 0));
     this.muzzle.visible = this.arc.visible = power > 0;
     if (!this.muzzle.visible) return;
-    const x = this.barrel.position.x - this.side * this.tip * scale * .19;
-    const y = this.barrel.position.y + this.tip * scale * .961;
+    const x = this.barrel.position.x - Math.sin(this.barrel.rotation.z) * this.tip * scale;
+    const y = this.barrel.position.y + Math.cos(this.barrel.rotation.z) * this.tip * scale * .982;
     this.muzzle.position.set(x, y, .276);
     this.muzzle.scale.setScalar(1.17 * power);
     const dx = x - focus.x, dy = focus.y - y;
@@ -365,6 +412,9 @@ export class Arsenal {
   private lastShot = 0;
   private time = 0;
   private kick = 0;
+  private readonly wrecks: {
+    body: Enemy; age: number; vx: number; vy: number; parts?: Mesh[];
+  }[] = [];
 
   constructor(scene: Scene, ship: Group) {
     scene.add(this.magazine);
@@ -373,6 +423,7 @@ export class Arsenal {
 
   reset(): void {
     this.magazine.clear();
+    this.wrecks.length = 0;
     this.enemies.clear();
     this.bullets.clear();
     this.wings.clear();
@@ -381,9 +432,50 @@ export class Arsenal {
     this.lastShot = this.kick = this.time = 0;
   }
 
+  event(e: FlightEvent, delay: number) {
+    if (e.type === 'impact') this.enemies.get(e.id)?.impact(e.vx, e.damage, delay);
+    if (e.type !== 'kill') return;
+    const body = this.enemies.get(e.id);
+    if (!body) return;
+    this.enemies.delete(e.id);
+    this.wrecks.push({ body, age: -delay, vx: e.vx, vy: e.vy });
+  }
+
+  private scatter(dt: number, quiet: boolean) {
+    for (let i = this.wrecks.length - 1; i >= 0; i--) {
+      const w = this.wrecks[i];
+      const before = w.age;
+      w.age += dt;
+      if (quiet || w.age >= .88) {
+        this.magazine.remove(w.body);
+        if (w.parts) this.magazine.remove(...w.parts);
+        this.wrecks.splice(i, 1);
+        continue;
+      }
+      if (w.age < 0) continue;
+      if (!w.parts) {
+        w.parts = w.body.detach(this.magazine);
+        this.magazine.remove(w.body);
+      }
+      const step = w.age - Math.max(0, before);
+      w.parts.forEach((part, index) => {
+        const crown = index === 2;
+        const dx = crown ? -Math.sign(w.body.position.x || 1) * 6.5 : w.vx * .58 + (index ? 7 : -7);
+        if (crown) part.position.z = 2.2;
+        const dy = w.vy * .55 + (crown ? 4 : 5);
+        part.position.x += dx * step;
+        part.position.y += (dy - 28 * (w.age - step / 2)) * step;
+        part.rotation.z -= dx * 2 * step;
+        part.rotation.x += (crown ? 3 : 12) * step;
+        part.scale.copy(w.body.scale).multiplyScalar(Math.min(1, (.88 - w.age) * 3));
+      });
+    }
+  }
+
   update(dt: number, s: Flight): void {
     const quiet = this.motion.matches;
     this.time = quiet ? 0 : this.time + dt;
+    this.scatter(dt, quiet);
     if (this.weapon !== s.weapon) {
       this.weapon = s.weapon;
       this.wings.clear();
@@ -407,7 +499,7 @@ export class Arsenal {
         this.enemies.set(d.id, drone);
         this.magazine.add(drone);
       }
-      drone.place(d, this.time, quiet);
+      drone.place(d, this.time, dt, quiet);
     }
     for (const [id, entry] of this.bullets) {
       if (s.shots.some(b => b.id === id)) continue;
@@ -415,7 +507,8 @@ export class Arsenal {
       this.bullets.delete(id);
     }
     // Un tir à bout portant peut déjà avoir disparu au premier rendu.
-    this.kick = s.nextShotTick > this.lastShot ? 1 : Math.max(0, this.kick - dt * 8);
+    const release = s.weapon === 'rocket' ? 4 : s.weapon === 'cannon' ? 12 : 7;
+    this.kick = this.lastShot && s.nextShotTick > this.lastShot ? 1 : Math.max(0, this.kick - dt * release);
     this.lastShot = s.nextShotTick;
     for (const b of s.shots) {
       let obj = this.bullets.get(b.id);
@@ -428,6 +521,6 @@ export class Arsenal {
       obj.place(b, this.time);
     }
     if (this.kick && !quiet) this.wings.worldToLocal(this.focus.set(s.ship.x, s.ship.y + SHOT_ORIGIN_Y, -.353));
-    for (const mount of this.mounts) mount.fire(quiet ? 0 : this.kick, s.weaponLevel, this.focus);
+    for (const mount of this.mounts) mount.fire(quiet ? 0 : this.kick, s.weaponLevel, this.focus, this.time);
   }
 }

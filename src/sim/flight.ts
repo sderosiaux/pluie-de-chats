@@ -20,7 +20,9 @@ export interface Drop extends Body {
   id: number;
   kind: 'cat' | 'bomb' | 'star';
   variant: number;
-  shot?: boolean;
+  shot?: Shot;
+  skimming?: boolean;
+  grazed?: boolean;
 }
 
 export interface Drone extends Body {
@@ -37,14 +39,31 @@ export interface Drone extends Body {
 
 export type DamageCause = 'miss' | 'bomb' | 'drone' | 'boss';
 
+export interface Rescue extends Body {
+  type: 'catch';
+  id: number;
+  variant: number;
+  points: number;
+  by: Weapon | 'ship' | 'nova';
+  wing: number;
+  late: boolean;
+  twin?: number;
+  promoted: boolean;
+  multiplier: number;
+}
+
 export type FlightEvent =
-  | (Point & {
-      type: 'catch' | 'star' | 'bomb' | 'miss' | 'blast' | 'kill';
+  | Rescue
+  | (Body & { type: 'graze'; id: number; charge: number })
+  | (Body & { type: 'impact'; id: number; weapon: Weapon | 'nova'; damage: number })
+  | (Body & {
+      type: 'star' | 'bomb' | 'miss' | 'blast' | 'kill';
       id: number;
       points: number;
       variant: number;
     } & ({ damage: true; cause: DamageCause } | { damage: false; cause?: never }))
-  | (Point & { type: 'nova' | 'ready' })
+  | (Point & { type: 'nova' })
+  | (Point & { type: 'ready' })
   | { type: 'wave'; wave: number }
   | { type: 'end' };
 
@@ -71,6 +90,7 @@ export interface Flight {
   combo: number;
   bestCombo: number;
   multiplier: number;
+  lastRescue?: { id: number; tick: number };
   charge: number;
   lives: number;
   lostLives: DamageCause[];
@@ -81,6 +101,8 @@ export interface Flight {
 
 const ENTRY = 10.9;
 export const EXIT = -10;
+export const speedX = (width: number) => Math.max(15, width * .96);
+export const SPEED_Y = 17;
 const SHIP_HALF_WIDTH = 1.7;
 const ROW_GAP = 4.6;
 const HIT_GRACE = Math.round(1.6 * TICK_HZ);
@@ -199,6 +221,7 @@ export function resizeFlight(s: Flight, width: number): void {
   }
   s.width = width;
   for (const d of s.drops) {
+    if (d.skimming) d.skimming = false;
     if (d.id < 0) {
       // Les bombes des drones suivent une balistique libre, sans rangée.
       d.x *= ratio;
@@ -231,37 +254,49 @@ export function clampTarget(s: Flight, x: number, y: number): Point {
   return { x: clamp(x, -limit, limit), y: clamp(y, -7.5, 6.5) };
 }
 
+// Un démarrage en quatre ticks, un freinage plus court. Le pointeur reste
+// une butée, même en plein virage ou quand le doigt s'arrête brusquement.
+function steer(p: number, v: number, goal: number, speed: number, stop?: number): number {
+  const braking = goal * v < 0 || Math.abs(goal) < Math.abs(v);
+  const step = speed * (braking ? .62 : .25);
+  const move = (v + clamp(goal - v, -step, step)) * DT;
+  if (stop !== undefined && (stop - p) * move >= 0 && Math.abs(move) >= Math.abs(stop - p)) return stop;
+  return p + move;
+}
+
 function fly(s: Flight, input: FlightInput): void {
   const { ship } = s;
-  const speedX = Math.max(15, s.width * 0.96);
-  const speedY = 17;
+  const horizontal = speedX(s.width);
   let dx = input.dx ?? 0, dy = input.dy ?? 0;
-  if (dx === 0 && dy === 0 && input.target) {
-    const target = clampTarget(s, input.target.x, input.target.y);
-    dx = (target.x - ship.x) / (speedX * DT);
-    dy = (target.y - ship.y) / (speedY * DT);
+  const target = !dx && !dy && input.target ? clampTarget(s, input.target.x, input.target.y) : undefined;
+  if (target) {
+    dx = (target.x - ship.x) / (horizontal * DT);
+    dy = (target.y - ship.y) / (SPEED_Y * DT);
   }
   const length = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-  const { x, y } = clampTarget(s, ship.x + speedX * DT * dx / length, ship.y + speedY * DT * dy / length);
+  const { x, y } = clampTarget(s,
+    steer(ship.x, ship.vx, horizontal * dx / length, horizontal, target?.x),
+    steer(ship.y, ship.vy, SPEED_Y * dy / length, SPEED_Y, target?.y));
   ship.vx = (x - ship.x) / DT;
   ship.vy = (y - ship.y) / DT;
   ship.x = x;
   ship.y = y;
 }
 
-function touches(ship: Point, drop: Drop): boolean {
+function separation(ship: Point, drop: Drop): number {
   // Les bouts d'ailes attrapent les chats mais ne déclenchent pas les bombes.
   const bomb = drop.kind === 'bomb';
   const dx = (drop.x - ship.x) / (bomb ? 1.55 : 2.35);
   const dy = (drop.y - ship.y) / (bomb ? 1.05 : 1.55);
-  return dx * dx + dy * dy <= 1;
+  return dx * dx + dy * dy;
 }
 
 function loseCombo(s: Flight, source: Drop | Drone): void {
-  const { id, x, y } = source;
+  const { id, x, y, vx, vy } = source;
   const variant = 'variant' in source ? source.variant : Number(source.boss);
   const miss = 'kind' in source && source.kind === 'cat';
-  const event = { type: miss ? 'miss' : 'bomb', id, x, y, variant, points: 0 } as const;
+  const event = { type: miss ? 'miss' : 'bomb', id, x, y, variant, points: 0,
+    vx: vx - s.ship.vx, vy: vy - s.ship.vy } as const;
   if (s.invulnerable === 0) {
     const cause = 'boss' in source ? (source.boss ? 'boss' : 'drone') : event.type;
     s.lives--;
@@ -274,14 +309,38 @@ function loseCombo(s: Flight, source: Drop | Drone): void {
   if (miss) s.missed++;
   s.combo = 0;
   s.multiplier = 1;
+  s.lastRescue = undefined;
 }
 
 const POINTS = { cat: 100, star: 250, bomb: 50 };
 const COINS = { cat: 1, star: 3, bomb: 2 };
 
+function charge(s: Flight, amount: number): void {
+  if (s.charge >= 100) return;
+  s.charge = Math.min(100, s.charge + amount);
+  if (s.charge === 100) s.events.push({ type: 'ready', x: s.ship.x, y: s.ship.y });
+}
+
+// Attendre la sortie de la zone pour ne jamais récompenser l'entrée dans une bombe.
+function skim(s: Flight, d: Drop, gap: number): void {
+  if (d.grazed || s.invulnerable) {
+    d.skimming = false;
+    return;
+  }
+  if (gap <= 1.3 * 1.3) d.skimming = true;
+  else if (d.skimming) {
+    d.grazed = true;
+    const amount = Math.min(5, 100 - s.charge);
+    s.events.push({ type: 'graze', id: d.id, x: d.x, y: d.y,
+      vx: d.vx - s.ship.vx, vy: d.vy - s.ship.vy, charge: amount });
+    charge(s, amount);
+  }
+}
+
 function collect(s: Flight, d: Drop, nova: boolean): void {
   const { id, x, y, variant } = d;
   const cat = d.kind === 'cat';
+  const previous = s.multiplier;
   if (cat) {
     s.caught++;
     s.combo++;
@@ -289,15 +348,25 @@ function collect(s: Flight, d: Drop, nova: boolean): void {
     s.multiplier = Math.min(5, 1 + Math.floor(s.combo / 5));
   }
   const type = cat ? 'catch' : d.kind === 'star' ? 'star' : 'blast';
-  const reward = type !== 'blast' || nova || d.shot;
+  const reward = type !== 'blast' || nova || !!d.shot;
   const points = reward ? POINTS[d.kind] * s.multiplier : 0;
   if (reward) s.coins += COINS[d.kind];
   s.score += points;
-  s.events.push({ type, id, x, y, variant, points, damage: false });
-  if (!nova && type !== 'blast' && s.charge < 100) {
-    s.charge = Math.min(100, s.charge + (cat ? 10 : 30));
-    if (s.charge === 100) s.events.push({ type: 'ready', x: s.ship.x, y: s.ship.y });
-  }
+  const by = nova ? 'nova' : d.shot?.kind ?? 'ship';
+  const collider = d.shot ?? s.ship;
+  const vx = d.vx - collider.vx, vy = d.vy - collider.vy;
+  if (type === 'catch') {
+    const last = s.lastRescue;
+    const twin = !nova && last && s.tick - last.tick <= .16 * TICK_HZ &&
+      Math.floor((id - 1) / ROW_SIZE) === Math.floor((last.id - 1) / ROW_SIZE) ? last.id : undefined;
+    const offset = x - s.ship.x;
+    const wing = by === 'ship' && Math.abs(offset) > 1.05 ? Math.sign(offset) : 0;
+    const late = by === 'ship' && d.vy < 0 && y - EXIT <= -.32 * d.vy;
+    s.events.push({ type, id, x, y, variant, points, vx, vy, by, wing, late, twin,
+      promoted: previous < s.multiplier, multiplier: s.multiplier });
+    s.lastRescue = nova ? undefined : { id, tick: s.tick };
+  } else s.events.push({ type, id, x, y, vx, vy, variant, points, damage: false });
+  if (!nova && type !== 'blast') charge(s, cat ? 10 : 30);
 }
 
 const patrolEdge = (width: number, boss: boolean) => width / 2 - (boss ? 2.5 : 1.35);
@@ -326,7 +395,12 @@ function advanceDrones(s: Flight, nova: boolean): void {
   for (const d of s.drones) {
     if (d.hit > 0) d.hit--;
     if (nova) {
-      d.hp -= d.boss ? Math.ceil(d.maxHp / 2) : d.hp;
+      const damage = d.boss ? Math.ceil(d.maxHp / 2) : d.hp;
+      d.hp -= damage;
+      if (d.hp > 0) {
+        s.events.push({ type: 'impact', weapon: 'nova', id: d.id, damage,
+          x: d.x, y: d.y, vx: d.x - s.ship.x, vy: d.y - s.ship.y });
+      }
       d.hit = 12;
       d.fireIn = Math.max(d.fireIn, TICK_HZ);
     }
@@ -370,7 +444,8 @@ function resolveDrones(s: Flight, nova: boolean): void {
       s.coins += d.boss ? 20 : 5;
       s.kills++;
       s.events.push({
-        type: 'kill', id: d.id, variant: Number(d.boss), x: d.x, y: d.y, points, damage: false,
+        type: 'kill', id: d.id, variant: Number(d.boss), x: d.x, y: d.y,
+        vx: d.vx, vy: d.vy, points, damage: false,
       });
       continue;
     }
@@ -419,12 +494,13 @@ export function stepFlight(s: Flight, input: FlightInput = {}): void {
       collect(s, d, nova);
     } else if (d.y < EXIT || Math.abs(d.x) > s.width / 2 + 1) {
       if (d.kind === 'cat') loseCombo(s, d);
-    } else if (!touches(s.ship, d)) {
-      s.drops[keep++] = d;
-    } else if (d.kind === 'bomb' && s.invulnerable === 0) {
-      loseCombo(s, d);
     } else {
-      collect(s, d, false);
+      const gap = separation(s.ship, d);
+      if (gap > 1) {
+        if (d.kind === 'bomb') skim(s, d, gap);
+        s.drops[keep++] = d;
+      } else if (d.kind === 'bomb' && s.invulnerable === 0) loseCombo(s, d);
+      else collect(s, d, false);
     }
   }
   s.drops.length = keep;

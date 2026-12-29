@@ -266,3 +266,26 @@ test.describe('glissement tactile natif', () => {
     expect((await fingers('touchEnd')).charge).toBeLessThan(100);
   });
 });
+
+test('un sauvetage au dernier instant reste lisible en mouvement réduit', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 2000));
+  await page.locator('#play').click();
+  await page.clock.fastForward(20);
+  const { w, unit, centerY } = await page.evaluate(() => window.__viewport());
+  // Laisser passer le premier chat à côté de l’aile, puis revenir au ras du sol.
+  await page.mouse.move(w / 2 - 2.6 * unit, centerY + 7.6 * unit);
+  for (let i = 0; i < 15; i++) await page.clock.fastForward(100);
+  await page.clock.fastForward(80);
+  expect(await page.evaluate(() => window.__flight!()!.drops.some(d => d.id === 1))).toBe(true);
+  await page.mouse.move(w / 2, centerY + 7.6 * unit);
+  await page.clock.fastForward(100);
+  await page.clock.fastForward(50);
+  const reward = page.locator('[data-cat="1"]');
+  await expect(reward).toContainText('In extremis !');
+  await expect(reward).toContainText('+100');
+  expect(await reward.evaluate(el => el.getAnimations().length)).toBe(0);
+  await page.clock.fastForward(600);
+  await expect(reward).toHaveCount(0);
+});

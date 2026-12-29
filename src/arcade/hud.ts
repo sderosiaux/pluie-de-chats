@@ -1,6 +1,5 @@
 import { TICK_HZ } from '../sim/constants';
 import { EXIT, type DamageCause, type Flight, type FlightEvent } from '../sim/flight';
-import { playSound } from './audio';
 import { read, write } from './storage';
 import { viewport } from './scene';
 
@@ -97,19 +96,45 @@ function announce(message: string): void {
   bannerTimer = window.setTimeout(() => banner.textContent = '', 1250);
 }
 
-function pop(x: number, y: number, label: string, color: string): void {
+function pop(x: number, y: number, label: string, color: string, s: Flight, feat = '') {
   const { unit, w, h, centerY } = viewport();
   const text = document.createElement('span');
   text.className = `points ${color}`;
   text.textContent = label;
+  if (feat) {
+    const title = document.createElement('small');
+    title.textContent = feat;
+    text.prepend(title);
+  }
   if (color === 'damage') text.append(loss.querySelector('svg')!.cloneNode(true));
-  text.style.left = Math.max(46, Math.min(w - 46, w / 2 + x * unit)) + 'px';
+  const font = Math.max(19, Math.min(40, Math.min(w, h) * .038));
+  const margin = Math.max(44, font * Math.max((label.length + 1) * .43, feat.length * .31));
+  let left = w / 2 + x * unit;
+  const ship = w / 2 + s.ship.x * unit;
+  const clearance = margin + Math.max(1.75 * unit, call.hidden ? 0 : callWidth / 2) + 8;
+  if (Math.abs(left - ship) < clearance && y - s.ship.y < 3.8 && y - s.ship.y > -2) {
+    left = ship + (ship < w / 2 ? clearance : -clearance);
+  }
+  text.style.left = Math.max(margin, Math.min(w - margin, left)) + 'px';
   const safeTop = Math.min(200, Math.max(132, h * .215), h * .42);
-  text.style.top = Math.max(safeTop, centerY - y * unit) + 'px';
+  // Les salves simultanées partagent parfois le même point de départ.
+  // Empiler les libellés depuis leurs ancres sans mesurer le DOM animé.
+  text.dataset.margin = String(margin);
+  const anchor = parseFloat(text.style.left);
+  let top = Math.max(safeTop, centerY - y * unit);
+  const direction = top < h / 2 ? 1 : -1;
+  const stride = font * 2.25;
+  const neighbors = Array.from(points.children as HTMLCollectionOf<HTMLElement>)
+    .filter(el => Math.abs(parseFloat(el.style.left) - anchor) < margin + Number(el.dataset.margin));
+  for (let i = 0; i < neighbors.length; i++) {
+    if (!neighbors.some(el => Math.abs(parseFloat(el.style.top) - top) < stride - 1)) break;
+    top += direction * stride;
+  }
+  text.style.top = Math.min(h - font, Math.max(safeTop, top)) + 'px';
   points.append(text);
   if (reduced.matches) {
     window.setTimeout(() => text.remove(), 520);
-    return;
+    return text;
   }
   const animation = text.animate([
     { transform: 'translate(-50%, -60%) scale(.5)' },
@@ -118,16 +143,16 @@ function pop(x: number, y: number, label: string, color: string): void {
     { transform: 'translate(-50%, -280%)', opacity: 0 },
   ], { duration: 780, easing: 'ease-out' });
   animation.onfinish = () => text.remove();
+  return text;
 }
 
-export function feedback(events: FlightEvent[]): void {
+export function feedback(events: FlightEvent[], s: Flight): void {
   const nova = events.some(e => e.type === 'nova');
   const boss = events.some(e => e.type === 'kill' && e.variant);
   if (nova) {
     const total = events.reduce((sum, e) => sum + ('points' in e ? e.points : 0), 0);
     points.replaceChildren();
     announce((boss ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
-    playSound('nova');
     if (!taught) {
       taught = true;
       write(NOVA, '1');
@@ -136,31 +161,47 @@ export function feedback(events: FlightEvent[]): void {
   for (const e of events) {
     switch (e.type) {
       case 'wave': if (!nova && !boss) announce(`Vague ${e.wave}` + (e.wave % 3 ? '' : ' · Boss !')); break;
-      case 'ready': announce('Supernova prête !'); playSound('ready'); break;
+      case 'ready': announce('Supernova prête !'); break;
       case 'bomb':
       case 'miss':
         if (e.damage) {
-          if (e.type === 'bomb') playSound('bomb');
           get('loss-cause').textContent = damageLabels[e.cause][0];
           loss.hidden = false;
-          pop(e.x, e.y, '−1', 'damage');
+          pop(e.x, e.y, '−1', 'damage', s);
           if (!reduced.matches) hearts.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], 240);
         }
         break;
       case 'kill':
         if (!nova) {
-          playSound('bomb');
           if (e.variant) announce('Boss vaincu !');
-          pop(e.x, e.y, '+' + count(e.points), 'bonus');
+          pop(e.x, e.y, '+' + count(e.points), 'bonus', s);
         }
         break;
-      case 'catch':
+      case 'graze':
+        pop(e.x, e.y, e.charge ? '+' + e.charge + ' %' : '', 'skill', s, 'Frôlé !');
+        break;
+      case 'catch': {
+        if (nova) break;
+        if ((e.wing || e.twin) && !reduced.matches) {
+          gauge.querySelector('svg')!.animate([
+            { opacity: 1 }, { opacity: .08, offset: .12 }, { opacity: .08, offset: .8 }, { opacity: 1 },
+          ], 520);
+        }
+        if (e.promoted && !reduced.matches) {
+          combo.animate([{ transform: 'scale(1.3) rotate(-4deg)' }, { transform: 'scale(1)' }], 240);
+        }
+        const title = e.late ? 'In extremis !' : e.twin ? 'Duo !' : e.promoted ? 'Série ×' + e.multiplier : '';
+        const pair = e.twin ? points.querySelector<HTMLElement>('[data-cat="' + e.twin + '"]') : null;
+        const total = e.points + Number(pair?.dataset.value ?? 0);
+        pair?.remove();
+        const label = pop(e.x, e.y, '+' + count(total), title ? 'skill' : '', s, title);
+        label.dataset.cat = String(e.id);
+        label.dataset.value = String(total);
+        break;
+      }
       case 'star':
       case 'blast':
-        if (nova) break;
-        if (e.points) pop(e.x, e.y, '+' + e.points, e.type === 'catch' ? '' : 'bonus');
-        if (e.type === 'blast') playSound('bomb', .26);
-        else playSound(e.type);
+        if (!nova && e.points) pop(e.x, e.y, '+' + e.points, 'bonus', s);
         break;
     }
   }
@@ -172,6 +213,7 @@ export function updateHud(s: Flight): void {
   hearts.setAttribute('aria-label', s.lives + (s.lives === 1 ? ' vie' : ' vies'));
   Array.from(hearts.children).forEach((heart, i) => heart.classList.toggle('lost', i >= s.lives));
   combo.hidden = s.combo < 2;
+  combo.classList.toggle('maximum', s.multiplier === 5);
   combo.textContent = `Série ${s.combo}` + (s.multiplier > 1 ? ` · ×${s.multiplier}` : '');
   gauge.style.setProperty('--fill', String(s.charge));
   gauge.setAttribute('aria-valuenow', String(s.charge));

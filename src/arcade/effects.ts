@@ -3,6 +3,7 @@ import {
   InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry,
   RingGeometry, Scene, Shape, ShapeGeometry, SphereGeometry,
 } from 'three';
+import { NOVA_PULL, WAVE_SPEED } from './timing';
 import type { Flight, FlightEvent } from '../sim/flight';
 
 const spectrum = [0xff3460, 0xff841d, 0xffed39, 0x40ffd6, 0x399cff, 0x9a50ff, 0xff6ac6];
@@ -87,6 +88,20 @@ class Batch extends InstancedMesh {
   }
 }
 
+// Flou de mouvement local, intégré dans les sillages. Les silhouettes
+// et la zone de jeu restent nettes, sans seconde passe plein écran.
+function streak(): PlaneGeometry {
+  const bar = new PlaneGeometry(1, 1, 4, 8);
+  const p = bar.attributes.position;
+  const c = new BufferAttribute(new Float32Array(p.count * 4), 4);
+  for (let i = 0; i < p.count; i++) {
+    const width = 1 - Math.abs(p.getX(i) * 2);
+    c.setXYZW(i, 1, 1, 1, width * width * Math.sin((p.getY(i) + .5) * Math.PI) * .52);
+  }
+  bar.setAttribute('color', c);
+  return bar;
+}
+
 const plume = [0x7847ff, 0x446cff, blue, snow, blue, 0x446cff, 0x7847ff].map(c => new Color(c));
 const rainbowPlume = spectrum.map(c => new Color(c));
 const rows = 48;
@@ -113,10 +128,11 @@ class Exhaust extends Mesh<PlaneGeometry, MeshBasicMaterial> {
     this.length = 0;
   }
 
-  follow(dt: number, ship: Flight['ship'], roll: number, charged: boolean): void {
+  follow(dt: number, ship: Flight['ship'], roll: number, charged: boolean, combo: number): void {
     const c = Math.cos(roll), s = Math.sin(roll);
+    const thrust = 1 + Math.max(-.42, Math.min(.6, -this.offset * ship.vx * .022)) + .09 * (combo - 1);
     if (dt > 0) {
-      const drift = dt * (10 + Math.max(0, -ship.vy));
+      const drift = dt * (10 * thrust + Math.max(0, -ship.vy));
       this.length = Math.min(this.length + 1, rows);
       for (let i = this.length - 1; i > 0; i--) {
         const p = this.path[i], old = this.path[i - 1];
@@ -134,7 +150,7 @@ class Exhaust extends Mesh<PlaneGeometry, MeshBasicMaterial> {
       const tail = Math.max(0, 1 - p.age / (charged ? lifetime * 1.6 : lifetime));
       const prev = this.path[i - 1] ?? p;
       const angle = i ? Math.atan2(p.x - prev.x, prev.y - p.y) : roll;
-      const w = (0.19 + 0.12 * tail) * Math.sqrt(tail) * (charged ? 1.4 : 1);
+      const w = (0.19 + 0.12 * tail) * Math.sqrt(tail * thrust) * (charged ? 1.4 : 1);
       const wx = w * Math.cos(angle), wy = w * Math.sin(angle);
       for (let j = 0; j < plume.length; j++) {
         const idx = i * plume.length + j;
@@ -150,7 +166,10 @@ class Exhaust extends Mesh<PlaneGeometry, MeshBasicMaterial> {
   }
 }
 
-type Burst = { type: 'catch' | 'star' | 'bomb' | 'blast' | 'nova' | 'ready'; x: number; y: number; age: number; phase: number };
+type Burst = {
+  type: FlightEvent['type']; x: number; y: number; vx: number; vy: number;
+  age: number; phase: number; power: number;
+};
 
 export class Effects {
   private readonly motion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -162,16 +181,33 @@ export class Effects {
   private readonly sparks = new Batch(new SphereGeometry(1, 8, 5), 256);
   private readonly rings = new Batch(shockwave(false), 24);
   private readonly rainbow = new Batch(shockwave(true), 2);
-  private readonly batches = [this.sparkles, this.confetti, this.clouds, this.fireballs, this.sparks, this.rings, this.rainbow];
+  private readonly streaks = new Batch(streak(), 96);
+  private readonly batches = [this.streaks, this.sparkles, this.confetti, this.clouds, this.fireballs, this.sparks, this.rings, this.rainbow];
   private readonly bursts: Burst[] = [];
+  private detail = 1;
+  private frameTime = 1 / 60;
 
   constructor(scene: Scene) {
     scene.add(...this.jets, ...this.batches);
   }
 
-  onEvent(e: FlightEvent): void {
+  onEvent(e: FlightEvent, delay: number): void {
     if (this.motion.matches || e.type === 'wave' || e.type === 'end' || e.type === 'miss') return;
-    this.bursts.push({ type: e.type === 'kill' ? 'bomb' : e.type, x: e.x, y: e.y, age: 0, phase: Math.random() * tau });
+    const vx = 'vx' in e ? e.vx : 0, vy = 'vy' in e ? e.vy : 0;
+    const speed = Math.hypot(vx, vy);
+    const phase = Math.random() * tau;
+    let power = .88 + Math.min(.44, speed * .023);
+    if (e.type === 'impact') power = Math.min(1.45, .54 + e.damage * .19);
+    if (e.type === 'catch') power = .68 + e.multiplier * .09 + (e.late || e.twin ? .36 : 0) + Math.min(.21, speed * .009);
+    if (e.type === 'kill' && e.variant) {
+      power = 1.35;
+      for (const side of [-1, 1]) {
+        this.bursts.push({ type: 'bomb', x: e.x + side * 1.5, y: e.y + .65, vx: vx + side * 9, vy,
+          phase: phase + side, power: .86, age: -delay - (side < 0 ? .08 : .18) });
+      }
+    }
+    this.bursts.push({ type: e.type, x: e.x, y: e.y, vx, vy, phase, power,
+      age: e.type === 'nova' ? -NOVA_PULL : -delay });
   }
 
   reset(): void {
@@ -182,9 +218,28 @@ export class Effects {
 
   update(dt: number, s: Flight, roll = 0): void {
     if (this.motion.matches) return this.reset();
+    // Le budget ne touche qu'aux éléments décoratifs, avec hystérésis.
+    if (dt > 0) this.frameTime += (dt - this.frameTime) * .045;
+    if (this.frameTime > .026) this.detail = .55;
+    if (this.frameTime < .019) this.detail = 1;
     const charged = s.charge === 100;
-    for (const jet of this.jets) jet.follow(dt, s.ship, roll, charged);
+    for (const jet of this.jets) jet.follow(dt, s.ship, roll, charged, s.multiplier);
     for (const batch of this.batches) batch.count = 0;
+    this.trails(s, roll);
+    if (s.invulnerable) {
+      const pulse = Math.sin(s.invulnerable * .24);
+      this.rings.put(s.ship.x, s.ship.y, -.7, pulse > 0 ? blue : snow, 2.15 + .18 * pulse);
+    }
+    if (s.multiplier === 5) {
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 6; i++) {
+          const t = (s.tick / 36 + i / 6) % 1;
+          const drift = .37 * Math.sin(t * tau + i);
+          this.sparkles.put(s.ship.x + side * (1.3 + drift) - s.ship.vx * t * .1,
+            s.ship.y - .52 + side * roll - t * 3.8, .35, i % 2 ? gold : snow, .13 * (1 - t), .28 * (1 - t));
+        }
+      }
+    }
     if (charged) {
       for (let i = 0; i < 7; i++) {
         const a = i * tau / 7 + s.tick * .034;
@@ -202,18 +257,87 @@ export class Effects {
         this.bursts.splice(i, 1);
         continue;
       }
-      if (b.type === 'bomb' || b.type === 'blast') this.fire(b);
+      if (b.age < 0) {
+        if (nova) this.pull(b);
+        continue;
+      }
+      if (b.type === 'bomb' || b.type === 'blast' || b.type === 'kill') this.fire(b);
+      else if (b.type === 'graze' || b.type === 'impact') this.shower(b);
       else this.celebrate(b, nova);
     }
     for (const batch of this.batches) batch.upload();
   }
 
-  private fire({ x, y, age, phase, type }: Burst): void {
-    const size = type === 'blast' ? 0.75 : 1;
+  private trails(s: Flight, roll: number) {
+    const { x, y, vx, vy } = s.ship;
+    const speed = Math.hypot(vx, vy);
+    if (speed > 5) {
+      for (const side of [-1, 1]) {
+        this.streaks.put(x + 1.25 * side - vx * .044, y + roll * side - vy * .044, -.8,
+          s.multiplier === 5 ? gold : blue, .85, speed * .16, Math.atan2(-vx, vy));
+      }
+    }
+    for (const d of s.drones) {
+      const damage = 1 - d.hp / d.maxHp;
+      if (damage < .32) continue;
+      const size = d.boss ? 1.8 : 1;
+      for (let i = 0; i < Math.ceil(damage * 7 * this.detail); i++) {
+        const t = (s.tick * .014 + i * .39) % 1;
+        this.clouds.put(d.x - size - d.vx * .38 * t + Math.sin(7 * t) * .18,
+          d.y + size * .19 + 2.7 * t, -1.45, smoke[i % 3], size * (.06 + .26 * damage) * (1 - t));
+      }
+    }
+    for (const b of s.shots) {
+      if (b.kind === 'laser') {
+        for (const side of [-1, 1]) {
+          for (let i = 0; i < 9; i++) {
+            const t = (s.tick * .027 + i / 9) % 1;
+            this.streaks.put(b.x + side * (.82 + .18 * b.level + .23 * Math.sin(t * 32 + s.tick * .35)),
+              b.y + t * (11 - b.y), 0, 0xffb7ea, .28, 2.3, Math.sin(t * 37 + s.tick) * .22);
+          }
+        }
+      } else if (b.kind === 'rocket') {
+        this.streaks.put(b.x - b.vx * .11, b.y - b.vy * .11, -.3, gold, .58,
+          Math.hypot(b.vx, b.vy) * .22, Math.atan2(-b.vx, b.vy));
+      }
+    }
+  }
+
+  private pull({ x, y, age, phase }: Burst) {
+    const t = 1 + age / NOVA_PULL;
+    for (let i = 0; i < 32 * this.detail; i++) {
+      const a = phase + i * 2.4 + .6 * t;
+      const r = (.45 + (1 - t) * (3 + i % 6));
+      this.streaks.put(x + r * Math.cos(a), y + r * Math.sin(a), -.8,
+        i % 2 ? snow : spectrum[i % 7], .33, r * .63, a - 1.57);
+    }
+    this.rings.put(x, y, -.6, snow, .6 + 4 * (1 - t));
+  }
+
+  private shower({ x, y, vx, vy, age, phase, power, type }: Burst) {
+    if (age > .39) return;
+    const graze = type === 'graze';
+    const angle = Math.atan2(vy, vx);
+    const fade = 1 - age / .39;
+    for (let i = 0; i < 14 * this.detail; i++) {
+      const a = angle + (graze ? .55 : 1.65) * Math.sin(i * 7 + phase);
+      const v = (4 + i % 7) * power;
+      const dx = Math.cos(a) * v + vx * .38, dy = Math.sin(a) * v + vy * .38;
+      this.sparks.put(x + dx * age, y + dy * age - 8 * age * age, .65, i % 3 ? gold : snow,
+        .066 * fade, .47 * fade * power, Math.atan2(-dx, dy - 16 * age));
+    }
+  }
+
+  private fire({ x, y, age, phase, type, power, vx, vy }: Burst): void {
+    const size = (type === 'blast' ? .66 : 1) * power;
+    const drift = (1 - Math.exp(-age * 4)) * .08;
+    x += vx * drift;
+    y += vy * drift;
     const spread = 1 - Math.exp(-age * 9);
     if (age < 0.32) this.rings.put(x, y, -1.6, flame[3], (1 + spread * 3.7) * size);
-    for (let i = 0; i < 10; i++) {
-      const a = phase + i * tau / 10, dx = Math.cos(a), dy = Math.sin(a);
+    const count = Math.ceil(10 * this.detail);
+    for (let i = 0; i < count; i++) {
+      const a = phase + i * tau / count, dx = Math.cos(a), dy = Math.sin(a);
       const dist = size * (1.4 + 0.54 * Math.sin(i * 4)) * spread;
       const puff = size * Math.sin(Math.PI * age / 0.8) * (0.5 + 0.12 * Math.cos(i * 5));
       this.clouds.put(x + dx * dist, y + dy * dist + age * age * 2, -1.3, smoke[i % 3], puff);
@@ -234,13 +358,17 @@ export class Effects {
     }
   }
 
-  private celebrate({ x, y, age, phase, type }: Burst, nova: boolean): void {
+  private celebrate({ x, y, age, phase, type, power, vx, vy }: Burst, nova: boolean): void {
     const t = age / (nova ? 1.25 : 0.8), remain = 1 - t;
-    const size = nova ? 5 : type === 'catch' ? 1 : 1.35;
+    const size = nova ? 5 : type === 'catch' ? power : 1.26;
+    const drift = .034 * (1 - Math.exp(-age * 6));
+    x += vx * drift;
+    y -= vy * drift;
     const radius = size * (1 - Math.exp(-age * 6));
-    const count = nova ? 84 : 12;
+    const count = Math.ceil(this.detail * (nova ? 76 : 10 * size));
     if (nova) {
-      this.rainbow.put(x, y, -1.7, snow, age * 51);
+      if (age < .15) this.sparkles.put(x, y, 1.5, snow, 3 * (1 - age / .15));
+      this.rainbow.put(x, y, -1.7, snow, age * WAVE_SPEED);
       this.rings.put(x, y, -1.5, snow, age * 56);
       this.rings.put(x, y, -1.5, blue, age * 36);
     } else if (age < 0.28) {
