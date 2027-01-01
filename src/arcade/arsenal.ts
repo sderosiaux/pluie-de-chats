@@ -3,12 +3,12 @@ import {
   Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, Scene, Shape,
   TorusGeometry, Vector2, Vector3,
 } from 'three';
-import type { Drone, Flight, FlightEvent, Shot, Weapon } from '../sim/flight';
+import type { Drone, DroneRole, Flight, FlightEvent, Shot, Weapon } from '../sim/flight';
 import { laserWidth, SHOT_ORIGIN_Y } from '../sim/weapons';
 import { Sculpt } from './models';
 
 const navy = 0x171d45, metal = 0x47518b, cream = 0xfff9df, gold = 0xffaa12;
-const purple = 0x7722ed, pink = 0xff2158, white = 0xffffff, sides = [-1, 1];
+const purple = 0x7722ed, pink = 0xff2158, aqua = 0x16e1ff, white = 0xffffff, sides = [-1, 1];
 const paints = {
   cannon: { shell: 0x0064f6, light: 0x0cdeff, core: 0xbcffff },
   spread: { shell: 0xff4410, light: 0xff9900, core: 0xfff450 },
@@ -156,42 +156,67 @@ function glow(kind: Weapon, form: 'trail' | 'beam' | 'flare' | 'ray'): BufferGeo
   return plane;
 }
 
-function droneGeometry(boss: boolean) {
-  return model(boss ? 'roi' : 'drone', p => {
-    p.oval(purple, [0, 0, 0], [.838, .682, .507], 0, 0, 24);
-    p.oval(0x32105f, [0, -.031, .139], [.779, .508, .497], 0, 0, 20);
+const dronePalettes: Record<string, { hull: number; mid: number; glare: number; eye: number; cheek: number; pod: number }> = {
+  scout:  { hull: purple,   mid: 0x32105f, glare: 0xb879ff, eye: pink,   cheek: 0xb436ff, pod: pink },
+  diver:  { hull: 0x007cf0, mid: 0x0c347a, glare: 0x8cf4ff, eye: aqua,   cheek: 0x18c4ff, pod: gold },
+  bomber: { hull: 0xc21b3f, mid: 0x561029, glare: 0xff8fa3, eye: gold,   cheek: 0xff5136, pod: gold },
+  baron:  { hull: purple,   mid: 0x32105f, glare: 0xb879ff, eye: pink,   cheek: 0xb436ff, pod: gold },
+  volt:   { hull: 0x1f36b8, mid: 0x101c64, glare: 0x8bf8ff, eye: aqua,   cheek: 0x30d5ff, pod: aqua },
+  twin0:  { hull: 0xd9164b, mid: 0x590b2a, glare: 0xff94b2, eye: gold,   cheek: 0xff4c79, pod: gold },
+  twin1:  { hull: 0x008b74, mid: 0x083e3b, glare: 0x8affdf, eye: 0x6dffea, cheek: 0x1ee0b5, pod: gold },
+};
+
+function droneGeometry(role: DroneRole, parity: number) {
+  const key = role === 'twins' ? 'twin' + parity : role;
+  return model('coque-' + key, p => {
+    const pal = dronePalettes[key];
+    p.oval(pal.hull, [0, 0, 0], [.838, .682, .507], 0, 0, 24);
+    p.oval(pal.mid, [0, -.031, .139], [.779, .508, .497], 0, 0, 20);
     p.oval(0x140d32, [0, -.059, .199], [.712, .434, .478], 0, 0, 22);
-    p.oval(0xb879ff, [-.263, .505, .257], [.143, .042, .045], .363);
+    p.oval(pal.glare, [-.263, .505, .257], [.143, .042, .045], .363);
     p.oval(navy, [0, -.554, 0], [.329, .204, .314]);
-    p.oval(pink, [0, -.669, .091], [.209, .115, .245]);
+    p.oval(pal.eye, [0, -.669, .091], [.209, .115, .245]);
+    if (role === 'bomber') {
+      ring(p, gold, -.42, .48, .045);
+      for (const s of sides) tube(p, navy, -.62, .11, .22, s * .28, .12);
+    }
+    if (role === 'volt') {
+      p.add(new TorusGeometry(.96, .036, 6, 32), aqua, [0, -.08, .04], [1.22, 0, 0]);
+    }
     for (const side of sides) {
       p.oval(metal, [side * .791, .126, 0], [.214, .083, .108], side * .919);
       tube(p, navy, .305, .081, .298, side * .919);
-      p.oval(boss ? gold : pink, [side * .919, .306, 0], [.143, .15, .149]);
-      p.oval(pink, [side * .29, .023, .618], [.216, .101, .063], side * .47, side * .365);
+      p.oval(pal.pod, [side * .919, .306, 0], [.143, .15, .149]);
+      p.oval(pal.eye, [side * .29, .023, .618], [.216, .101, .063], side * .47, side * .365);
       p.oval(0xffdf6c, [side * .277, .025, .665], [.131, .051, .051], side * .47, side * .365);
-      p.oval(0xb436ff, [side * .722, -.177, .198], [.122, .204, .182], side * -.37);
+      p.oval(pal.cheek, [side * .722, -.177, .198], [.122, .204, .182], side * -.37);
       p.oval(cream, [side * .218, -.274, .553], [.048, .081, .076], side * .164);
+      if (role === 'diver' || role === 'volt') {
+        fin(p, pal.pod, side, [[.72, -.05], [1.14, -.34], [1.02, .08], [.75, .18]]);
+      }
     }
-    p.cord(pink, .024, [-.239, -.234, .609], [0, -.183, .664], [.239, -.234, .609]);
+    p.cord(pal.eye, .024, [-.239, -.234, .609], [0, -.183, .664], [.239, -.234, .609]);
   });
 }
 
-function crownGeometry() {
-  return model('couronne', p => {
+function crownGeometry(role: DroneRole) {
+  const volt = role === 'volt';
+  return model('couronne-' + (volt ? 'volt' : role === 'twins' ? 'duo' : 'roi'), p => {
     const crown = new Shape();
     crown.moveTo(-.338, .535);
-    crown.lineTo(-.462, .939);
+    crown.lineTo(-.48, volt ? 1.02 : .939);
     crown.lineTo(-.184, .76);
-    crown.lineTo(0, 1.063);
+    crown.lineTo(0, volt ? 1.18 : 1.063);
     crown.lineTo(.184, .76);
-    crown.lineTo(.462, .939);
+    crown.lineTo(.48, volt ? 1.02 : .939);
     crown.lineTo(.338, .535);
     crown.closePath();
-    p.relief(0xffcb19, crown, [0, 0, -.125], .048, .267);
-    ring(p, gold, .565, .36, .056);
-    p.oval(pink, [0, .737, .19], [.087, .113, .062]);
-    for (const x of [-.46, 0, .46]) p.oval(gold, [x, x ? .939 : 1.063, .055], [.074, .074, .074]);
+    p.relief(volt ? 0x79f2ff : 0xffcb19, crown, [0, 0, -.125], .048, .267);
+    ring(p, volt ? aqua : gold, .565, .36, .056);
+    p.oval(volt ? 0xff36c8 : pink, [0, .737, .19], [.087, .113, .062]);
+    for (const x of [-.48, 0, .48]) {
+      p.oval(volt ? white : gold, [x, x ? (volt ? 1.02 : .939) : (volt ? 1.18 : 1.063), .055], [.074, .074, .074]);
+    }
   });
 }
 
@@ -213,12 +238,12 @@ class Enemy extends Group {
   private sway = 0;
   private waveIn = 0;
 
-  constructor(boss: boolean) {
+  constructor(boss: boolean, role: DroneRole, parity: number) {
     super();
-    this.hull = new Mesh(droneGeometry(boss), enamel);
+    this.hull = new Mesh(droneGeometry(role, parity), enamel);
     this.add(this.hull);
     if (boss) {
-      this.crown = new Mesh(crownGeometry(), enamel);
+      this.crown = new Mesh(crownGeometry(role), enamel);
       this.hull.add(this.crown);
     }
     this.blades.forEach((blade, i) => {
@@ -230,22 +255,23 @@ class Enemy extends Group {
       p.add(new PlaneGeometry(barWidth, .206), navy, [0, 0, 0]);
       for (const s of sides) p.oval(navy, [s * barWidth / 2, 0, 0], [.103, .103, .007]);
     }), neon);
-    this.bar = new Mesh(model(boss ? 'vie-roi' : 'vie', p => {
-      const color = boss ? gold : pink;
+    const barTone = role === 'volt' ? 'volt' : boss ? 'roi' : 'vie';
+    this.bar = new Mesh(model('barre-' + barTone, p => {
+      const color = role === 'volt' ? aqua : boss ? gold : pink;
       p.add(new PlaneGeometry(barWidth, .106), color, [barWidth / 2, 0, 0]);
       for (const x of [0, barWidth]) p.oval(color, [x, 0, 0], [.053, .053, .006]);
     }), neon);
     frame.position.set(0, boss ? 1.32 : .922, .486);
     this.bar.position.set(-barWidth / 2, 0, .018);
     frame.add(this.bar);
-    for (const side of boss ? sides : [0]) {
-      const flare = new Mesh(glow('spread', 'flare'), luminous);
+    for (const side of boss || role === 'bomber' ? sides : [0]) {
+      const flare = new Mesh(glow(role === 'volt' ? 'cannon' : 'spread', 'flare'), luminous);
       flare.position.set(side * .7, boss ? -.467 : -.702, .459);
       this.warning.add(flare);
     }
     this.add(frame);
     this.hull.add(this.warning);
-    this.scale.setScalar(boss ? 1.78 : 1);
+    this.scale.setScalar(role === 'twins' ? 1.48 : boss ? 1.78 : role === 'bomber' ? 1.14 : 1);
   }
 
   impact(vx: number, damage: number, delay: number) {
@@ -433,7 +459,7 @@ export class Arsenal {
   }
 
   event(e: FlightEvent, delay: number) {
-    if (e.type === 'impact') this.enemies.get(e.id)?.impact(e.vx, e.damage, delay);
+    if (e.type === 'impact' && e.damage > 0) this.enemies.get(e.id)?.impact(e.vx, e.damage, delay);
     if (e.type !== 'kill') return;
     const body = this.enemies.get(e.id);
     if (!body) return;
@@ -495,7 +521,8 @@ export class Arsenal {
     for (const d of s.drones) {
       let drone = this.enemies.get(d.id);
       if (!drone) {
-        drone = new Enemy(d.boss);
+        const role = d.role ?? (d.boss ? 'baron' : 'scout');
+        drone = new Enemy(d.boss, role, Math.abs(d.id) % 2);
         this.enemies.set(d.id, drone);
         this.magazine.add(drone);
       }

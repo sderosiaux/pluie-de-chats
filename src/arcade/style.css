@@ -254,6 +254,19 @@ h1 img { width: 100%; aspect-ratio: 1706/922; }
   text-shadow: var(--shadow-text);
 }
 .status { top: var(--top); left: max(env(safe-area-inset-left), var(--edge)); font-size: clamp(17px, 2.5vmin, 28px); text-align: center; }
+#wave-theme {
+  position: absolute;
+  top: calc(100% + .24em);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font: 950 .64em/1.1 var(--copy);
+  color: var(--cream);
+  letter-spacing: .02em;
+  -webkit-text-stroke: .16em var(--ink);
+  transition: opacity var(--ease);
+}
+.status:has(#loss:not([hidden])) #wave-theme { opacity: 0; }
 #lives { display: flex; gap: .08em; justify-content: center; margin-bottom: .23em; }
 #lives svg { width: 1.74em; height: 1.63em; filter: drop-shadow(0 3px var(--shade)); }
 #lives .lost { opacity: .55; filter: grayscale(1); }

@@ -7,7 +7,7 @@ import { NOVA_PULL, WAVE_SPEED } from './timing';
 import type { Flight, FlightEvent } from '../sim/flight';
 
 const spectrum = [0xff3460, 0xff841d, 0xffed39, 0x40ffd6, 0x399cff, 0x9a50ff, 0xff6ac6];
-const snow = 0xffffff, gold = 0xffdb29, blue = 0x2de8ff;
+const snow = 0xffffff, gold = 0xffdb29, blue = 0x2de8ff, pink = 0xff7ae6, violet = 0x8e4dff;
 const flame = [0xff3a28, 0xff7719, 0xffc619, 0xfff675, 0xfffed9];
 const smoke = [0x5e406a, 0x77527b, 0xde8761];
 const tau = 2 * Math.PI;
@@ -168,20 +168,20 @@ class Exhaust extends Mesh<PlaneGeometry, MeshBasicMaterial> {
 
 type Burst = {
   type: FlightEvent['type']; x: number; y: number; vx: number; vy: number;
-  age: number; phase: number; power: number;
+  age: number; phase: number; power: number; electric?: boolean;
 };
 
 export class Effects {
   private readonly motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private readonly jets = [new Exhaust(-1.3), new Exhaust(1.3)];
-  private readonly sparkles = new Batch(glint(), 384);
+  private readonly sparkles = new Batch(glint(), 448);
   private readonly confetti = new Batch(new BoxGeometry(1, 1, 0.19), 256, true);
   private readonly clouds = new Batch(new SphereGeometry(1, 12, 8), 128, true);
   private readonly fireballs = new Batch(fireball(), 96);
   private readonly sparks = new Batch(new SphereGeometry(1, 8, 5), 256);
-  private readonly rings = new Batch(shockwave(false), 24);
+  private readonly rings = new Batch(shockwave(false), 32);
   private readonly rainbow = new Batch(shockwave(true), 2);
-  private readonly streaks = new Batch(streak(), 96);
+  private readonly streaks = new Batch(streak(), 128);
   private readonly batches = [this.streaks, this.sparkles, this.confetti, this.clouds, this.fireballs, this.sparks, this.rings, this.rainbow];
   private readonly bursts: Burst[] = [];
   private detail = 1;
@@ -197,8 +197,13 @@ export class Effects {
     const speed = Math.hypot(vx, vy);
     const phase = Math.random() * tau;
     let power = .88 + Math.min(.44, speed * .023);
-    if (e.type === 'impact') power = Math.min(1.45, .54 + e.damage * .19);
-    if (e.type === 'catch') power = .68 + e.multiplier * .09 + (e.late || e.twin ? .36 : 0) + Math.min(.21, speed * .009);
+    const electric = (e.type === 'impact' && e.damage === 0) ||
+      ((e.type === 'bomb' || e.type === 'blast') && e.variant === 3);
+    if (e.type === 'impact') power = e.damage === 0 ? .78 : Math.min(1.45, .54 + e.damage * .19);
+    if (e.type === 'catch') {
+      power = .68 + e.multiplier * .09 + (e.late || e.twin || e.bubbled || e.comet ? .38 : 0) + Math.min(.21, speed * .009);
+      if (e.bubbled) this.bursts.push({ type: 'pop', x: e.x, y: e.y, vx, vy, phase, power: 1.08, age: -delay });
+    }
     if (e.type === 'kill' && e.variant) {
       power = 1.35;
       for (const side of [-1, 1]) {
@@ -206,7 +211,7 @@ export class Effects {
           phase: phase + side, power: .86, age: -delay - (side < 0 ? .08 : .18) });
       }
     }
-    this.bursts.push({ type: e.type, x: e.x, y: e.y, vx, vy, phase, power,
+    this.bursts.push({ type: e.type, x: e.x, y: e.y, vx, vy, phase, power, electric,
       age: e.type === 'nova' ? -NOVA_PULL : -delay });
   }
 
@@ -261,7 +266,8 @@ export class Effects {
         if (nova) this.pull(b);
         continue;
       }
-      if (b.type === 'bomb' || b.type === 'blast' || b.type === 'kill') this.fire(b);
+      if (b.type === 'pop') this.bubblePop(b);
+      else if (b.type === 'bomb' || b.type === 'blast' || b.type === 'kill') this.fire(b);
       else if (b.type === 'graze' || b.type === 'impact') this.shower(b);
       else this.celebrate(b, nova);
     }
@@ -275,6 +281,20 @@ export class Effects {
       for (const side of [-1, 1]) {
         this.streaks.put(x + 1.25 * side - vx * .044, y + roll * side - vy * .044, -.8,
           s.multiplier === 5 ? gold : blue, .85, speed * .16, Math.atan2(-vx, vy));
+      }
+    }
+    for (const d of s.drops) {
+      if (d.comet) {
+        const fast = Math.hypot(d.vx, d.vy);
+        const angle = Math.atan2(-d.vx, d.vy);
+        const tail = Math.max(2.1, fast * .28);
+        this.streaks.put(d.x - d.vx * .09, d.y - d.vy * .09, -.55, gold, 1.15, tail, angle);
+        for (let i = 0; i < 4; i++) {
+          const t = (s.tick * .06 + i * .25) % 1;
+          const ox = .34 * Math.sin(t * tau + d.id + i);
+          this.sparkles.put(d.x + ox - d.vx * .14 * t, d.y + .45 + tail * .85 * t, .4,
+            i % 2 ? gold : snow, .26 * (1 - t * .7), .36 * (1 - t * .7), t * 3);
+        }
       }
     }
     for (const d of s.drones) {
@@ -303,6 +323,21 @@ export class Effects {
     }
   }
 
+  private bubblePop({ x, y, age, phase, power }: Burst) {
+    if (age > .46) return;
+    const t = age / .46, fade = 1 - t;
+    const spread = 1.25 + 1.9 * (1 - Math.exp(-age * 11));
+    if (age < .26) this.rings.put(x, y, .3, age < .13 ? blue : pink, spread * power);
+    const count = Math.ceil(12 * this.detail);
+    for (let i = 0; i < count; i++) {
+      const a = phase + i * tau / count;
+      const r = spread * (.85 + .35 * Math.sin(i * 5));
+      const color = i % 3 === 0 ? snow : i % 3 === 1 ? blue : pink;
+      this.sparkles.put(x + Math.cos(a) * r, y + Math.sin(a) * r + age * 1.4, .75,
+        color, .28 * fade, .36 * fade, a + t * 3);
+    }
+  }
+
   private pull({ x, y, age, phase }: Burst) {
     const t = 1 + age / NOVA_PULL;
     for (let i = 0; i < 32 * this.detail; i++) {
@@ -314,47 +349,51 @@ export class Effects {
     this.rings.put(x, y, -.6, snow, .6 + 4 * (1 - t));
   }
 
-  private shower({ x, y, vx, vy, age, phase, power, type }: Burst) {
+  private shower({ x, y, vx, vy, age, phase, power, type, electric }: Burst) {
     if (age > .39) return;
     const graze = type === 'graze';
     const angle = Math.atan2(vy, vx);
     const fade = 1 - age / .39;
+    if (electric && age < .18) this.rings.put(x, y, .35, blue, 1.05 + age * 5);
     for (let i = 0; i < 14 * this.detail; i++) {
       const a = angle + (graze ? .55 : 1.65) * Math.sin(i * 7 + phase);
       const v = (4 + i % 7) * power;
       const dx = Math.cos(a) * v + vx * .38, dy = Math.sin(a) * v + vy * .38;
-      this.sparks.put(x + dx * age, y + dy * age - 8 * age * age, .65, i % 3 ? gold : snow,
+      const tint = electric ? (i % 3 === 0 ? snow : i % 3 === 1 ? blue : violet) : (i % 3 ? gold : snow);
+      this.sparks.put(x + dx * age, y + dy * age - 8 * age * age, .65, tint,
         .066 * fade, .47 * fade * power, Math.atan2(-dx, dy - 16 * age));
     }
   }
 
-  private fire({ x, y, age, phase, type, power, vx, vy }: Burst): void {
+  private fire({ x, y, age, phase, type, power, vx, vy, electric }: Burst): void {
     const size = (type === 'blast' ? .66 : 1) * power;
     const drift = (1 - Math.exp(-age * 4)) * .08;
     x += vx * drift;
     y += vy * drift;
     const spread = 1 - Math.exp(-age * 9);
-    if (age < 0.32) this.rings.put(x, y, -1.6, flame[3], (1 + spread * 3.7) * size);
+    if (age < 0.32) this.rings.put(x, y, -1.6, electric ? blue : flame[3], (1 + spread * 3.7) * size);
     const count = Math.ceil(10 * this.detail);
     for (let i = 0; i < count; i++) {
       const a = phase + i * tau / count, dx = Math.cos(a), dy = Math.sin(a);
       const dist = size * (1.4 + 0.54 * Math.sin(i * 4)) * spread;
       const puff = size * Math.sin(Math.PI * age / 0.8) * (0.5 + 0.12 * Math.cos(i * 5));
-      this.clouds.put(x + dx * dist, y + dy * dist + age * age * 2, -1.3, smoke[i % 3], puff);
+      this.clouds.put(x + dx * dist, y + dy * dist + age * age * 2, -1.3,
+        electric ? violet : smoke[i % 3], puff);
       if (age < 0.65) {
         const ember = size * (1 - age / 0.65);
         this.sparks.put(x + dx * dist * 2.2, y + dy * dist * 2.2 + age * (3 - age * 6), -0.65,
-          flame[i % 4], ember * 0.12, ember * 0.21, a + age * 8);
+          electric ? (i % 2 ? blue : pink) : flame[i % 4], ember * 0.12, ember * 0.21, a + age * 8);
       }
       if (age > 0.37) continue;
       const hot = 1 - age / 0.38;
       this.fireballs.put(x + dx * dist * 0.76, y + dy * dist * 0.76, -0.85, snow, hot * size * 1.36);
-      this.sparks.put(x + dx * dist * 2.6, y + dy * dist * 2.6, 0.85, i % 2 ? gold : snow,
+      this.sparks.put(x + dx * dist * 2.6, y + dy * dist * 2.6, 0.85,
+        electric ? (i % 2 ? blue : snow) : (i % 2 ? gold : snow),
         hot * 0.115, hot * 0.94, a - Math.PI / 2);
     }
     if (age < 0.3) {
       this.fireballs.put(x, y, -0.71, snow, size * (1 - age / 0.3) * 2.2);
-      this.sparkles.put(x, y, 1.2, snow, (1 - age / 0.3) * 1.7 * size);
+      this.sparkles.put(x, y, 1.2, electric ? blue : snow, (1 - age / 0.3) * 1.7 * size);
     }
   }
 

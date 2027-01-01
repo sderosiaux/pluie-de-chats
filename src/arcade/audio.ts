@@ -285,13 +285,24 @@ export function soundEvents(events: FlightEvent[], width: number) {
           for (const ratio of [1, 1.25, 1.5]) {
             playSound('star', { group: 'duo' + ratio, rate: ratio, volume: .29, pan, delay: .18 });
           }
+        } else if (e.bubbled) {
+          playSound('click', { group: 'pop', rate: 2.15 * variation, volume: .38, pan });
+          playSound('star', { group: 'bubble', rate: 1.72 * variation, volume: .36, pan, delay: .05 });
+        } else if (e.comet) {
+          playSound('star', { group: 'comet1', rate: 1.34 * variation, volume: .34, pan, delay: .04 });
+          playSound('star', { group: 'comet2', rate: 1.68 * variation, volume: .32, pan, delay: .11 });
         } else if (e.late || e.promoted) {
           playSound('star', { group: 'tier', rate: variation, volume: .5, pan, delay: .07 });
         }
         break;
       }
+      case 'pop':
+        playSound('click', { group: 'pop', rate: 2.15 * variation, volume: .42, pan });
+        playSound('star', { group: 'pop-chime', rate: 1.85 * variation, volume: .26, pan, delay: .02 });
+        break;
       case 'impact':
-        playSound('click', { group: 'impact', rate: .76 * variation, pan, volume: .35 + .1 * e.damage });
+        if (e.damage === 0) playSound('click', { group: 'deflect', rate: 2.38 * variation, pan, volume: .3 });
+        else playSound('click', { group: 'impact', rate: .76 * variation, pan, volume: .35 + .1 * e.damage });
         break;
       case 'kill':
         playSound('bomb', { group: 'kill', rate: e.variant ? .76 : 1.14 * variation, volume: e.variant ? .88 : .56, pan });

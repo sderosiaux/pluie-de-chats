@@ -1,6 +1,6 @@
 import {
   BufferAttribute, BufferGeometry, CatmullRomCurve3, Color, CylinderGeometry,
-  ExtrudeGeometry, Group, Mesh, MeshStandardMaterial, Shape, SphereGeometry,
+  ExtrudeGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, Shape, SphereGeometry,
   TorusGeometry, TubeGeometry, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -10,6 +10,13 @@ const sides = [-1, 1];
 const ink = 0x201834, snow = 0xfffbeb, pink = 0xff6581, gold = 0xffbd19;
 const navy = 0x172046, red = 0xf21d3f, aqua = 0x16e1ff;
 const vinyl = new MeshStandardMaterial({ vertexColors: true, roughness: 0.47 });
+const soapShell = new MeshStandardMaterial({
+  color: 0x9bf4ff, emissive: 0x3b8cff, emissiveIntensity: 0.28,
+  roughness: 0.12, transparent: true, opacity: 0.34, depthWrite: false,
+});
+const soapRim = new MeshBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.78, depthWrite: false,
+});
 
 // Un seul mesh par articulation. Les couleurs linéaires par sommet évitent une texture
 // et un appel de dessin par détail, même quand la scène est remplie de chats.
@@ -191,10 +198,31 @@ function joint(name: string, pivot: Point, build: (p: Sculpt) => void) {
   return part;
 }
 
+function bubbleShell(): Group {
+  let sphere = library.get('bulle-globe');
+  let highlights = library.get('bulle-reflets');
+  if (!sphere || !highlights) {
+    sphere = new SphereGeometry(1.26, 24, 18);
+    const p = new Sculpt();
+    p.add(new TorusGeometry(1.22, 0.038, 8, 44), 0x7df6ff, [0, 0, 0.14]);
+    p.add(new TorusGeometry(1.18, 0.026, 8, 40), 0xff94e8, [0, 0, 0.06], [0.32, 0.25, 0]);
+    p.oval(0xffffff, [-0.46, 0.54, 0.98], [0.25, 0.11, 0.04], 0.62, -0.35, 14);
+    p.oval(0xfff4fb, [0.48, -0.52, 0.94], [0.13, 0.06, 0.03], 0.55, 0.3, 10);
+    highlights = p.finish();
+    library.set('bulle-globe', sphere);
+    library.set('bulle-reflets', highlights);
+  }
+  const group = new Group();
+  group.position.set(0, -0.14, 0.04);
+  group.add(new Mesh(sphere, soapShell), new Mesh(highlights, soapRim));
+  return group;
+}
+
 export class Kitten extends Group {
   readonly head: Group;
   readonly paws: Group[];
   readonly tail: Group;
+  private bubbleMesh?: Group;
 
   constructor(variant: number) {
     super();
@@ -223,6 +251,20 @@ export class Kitten extends Group {
       }
     }));
     this.add(body, this.head, this.tail, ...this.paws);
+  }
+
+  setBubble(active: boolean, pulse = 0): void {
+    if (!active) {
+      if (this.bubbleMesh) this.bubbleMesh.visible = false;
+      return;
+    }
+    if (!this.bubbleMesh) {
+      this.bubbleMesh = bubbleShell();
+      this.add(this.bubbleMesh);
+    }
+    this.bubbleMesh.visible = true;
+    const s = 1 + 0.045 * pulse;
+    this.bubbleMesh.scale.set(s, 1 / Math.sqrt(s), s);
   }
 }
 
@@ -299,6 +341,27 @@ export function createBomb(): Group {
       p.oval(ink, [s * 0.067, -0.392, 0.746], [0.021, 0.073, 0.025]);
     }
     p.oval(ink, [0, -0.232, 0.78], [0.039, 0.048, 0.02]);
+  });
+}
+
+// Orbe d'orage magnétique : blindage violet-indigo, anneaux plasma croisés et pointes conductrices.
+export function createStormOrb(): Group {
+  return figurine('orage', p => {
+    p.oval(0x1b1145, [0, 0, 0], [0.66, 0.66, 0.66], 0, 0, 26);
+    p.oval(0x6a24ff, [0, 0, 0.08], [0.54, 0.54, 0.54], 0, 0, 22);
+    p.add(new TorusGeometry(0.79, 0.052, 8, 36), aqua, [0, 0, 0], [0.52, 0.36, 0]);
+    p.add(new TorusGeometry(0.79, 0.046, 8, 36), 0xff36c8, [0, 0, 0], [-0.52, 0.36, 0.7]);
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      const cx = Math.cos(a) * 0.78, cy = Math.sin(a) * 0.78;
+      p.oval(gold, [cx * 0.88, cy * 0.88, 0], [0.13, 0.13, 0.13]);
+      p.oval(i % 2 ? aqua : 0xfff8b8, [cx * 1.05, cy * 1.05, 0.04], [0.085, 0.085, 0.085]);
+    }
+    for (const s of sides) {
+      p.oval(aqua, [s * 0.21, 0.06, 0.61], [0.155, 0.075, 0.055], s * 0.38, s * 0.24);
+      p.oval(snow, [s * 0.2, 0.07, 0.65], [0.08, 0.036, 0.03], s * 0.38, s * 0.24);
+    }
+    p.oval(0x9befff, [-0.24, 0.28, 0.49], [0.12, 0.048, 0.03], 0.65);
   });
 }
 

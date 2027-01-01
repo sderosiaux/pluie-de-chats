@@ -1,5 +1,5 @@
 import { TICK_HZ } from '../sim/constants';
-import { EXIT, type DamageCause, type Flight, type FlightEvent } from '../sim/flight';
+import { EXIT, type DamageCause, type Flight, type FlightEvent, type WaveTheme } from '../sim/flight';
 import { read, write } from './storage';
 import { viewport } from './scene';
 
@@ -13,14 +13,39 @@ let callWidth = 0;
 export const novaTaught = () => taught;
 const score = get('score'), combo = get('combo'), tip = get('tip');
 const points = get('points'), banner = get('banner');
-const hearts = get('lives');
+const hearts = get('lives'), waveTheme = get('wave-theme');
 const loss = get('loss'), warnings = get('warnings');
 const damageLabels = {
   miss: ['Chaton manqué', 'chaton manqué', 'chatons manqués'],
   bomb: ['Bombe heurtée', 'bombe', 'bombes'],
+  storm: ['Orbe d’orage heurté', 'orbe d’orage', 'orbes d’orage'],
   drone: ['Choc avec un drone', 'drone', 'drones'],
   boss: ['Choc avec le boss', 'boss', 'boss'],
 } satisfies Record<DamageCause, string[]>;
+
+const themeTitles: Record<WaveTheme, string> = {
+  clair: 'Ciel clair',
+  brise: 'Brise tournante',
+  baron: 'Baron Ronron',
+  bulles: 'Pluie de bulles',
+  orage: 'Front d’orage',
+  volt: 'Duchesse Volt',
+  cometes: 'Pluie filante',
+  ciseaux: 'Vents croisés',
+  jumeaux: 'Les Jumeaux',
+  cyclone: 'Cyclone de bulles',
+  meteores: 'Pluie de météores',
+  bourrasque: 'Bourrasque croisée',
+  supercellule: 'Super-cellule',
+};
+
+function waveTitle(wave: number, theme: WaveTheme, full = false): string {
+  const boss = wave % 3 === 0;
+  const elite = boss && wave >= 12 ? (theme === 'jumeaux' ? ' Élites' : ' Élite') : '';
+  const name = themeTitles[theme] + elite;
+  return full && boss ? `${name} · Boss !` : name;
+}
+
 const touch = matchMedia('(pointer: coarse)');
 const format = new Intl.NumberFormat('fr-FR');
 export const count = (value: number) => format.format(value);
@@ -32,6 +57,7 @@ export function clearHud(): void {
   fading?.cancel();
   points.replaceChildren();
   loss.hidden = true;
+  waveTheme.hidden = true;
   warnings.replaceChildren();
   banner.textContent = '';
   tip.textContent = '';
@@ -148,11 +174,11 @@ function pop(x: number, y: number, label: string, color: string, s: Flight, feat
 
 export function feedback(events: FlightEvent[], s: Flight): void {
   const nova = events.some(e => e.type === 'nova');
-  const boss = events.some(e => e.type === 'kill' && e.variant);
+  const bossFallen = events.some(e => e.type === 'kill' && e.variant) && !s.drones.some(d => d.boss);
   if (nova) {
     const total = events.reduce((sum, e) => sum + ('points' in e ? e.points : 0), 0);
     points.replaceChildren();
-    announce((boss ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
+    announce((bossFallen ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
     if (!taught) {
       taught = true;
       write(NOVA, '1');
@@ -160,7 +186,9 @@ export function feedback(events: FlightEvent[], s: Flight): void {
   }
   for (const e of events) {
     switch (e.type) {
-      case 'wave': if (!nova && !boss) announce(`Vague ${e.wave}` + (e.wave % 3 ? '' : ' · Boss !')); break;
+      case 'wave':
+        if (!nova && !bossFallen) announce(`Vague ${e.wave} · ${waveTitle(e.wave, e.theme, true)}`);
+        break;
       case 'ready': announce('Supernova prête !'); break;
       case 'bomb':
       case 'miss':
@@ -173,7 +201,7 @@ export function feedback(events: FlightEvent[], s: Flight): void {
         break;
       case 'kill':
         if (!nova) {
-          if (e.variant) announce('Boss vaincu !');
+          if (e.variant) announce(s.drones.some(d => d.boss) ? 'Encore un boss !' : 'Boss vaincu !');
           pop(e.x, e.y, '+' + count(e.points), 'bonus', s);
         }
         break;
@@ -182,7 +210,7 @@ export function feedback(events: FlightEvent[], s: Flight): void {
         break;
       case 'catch': {
         if (nova) break;
-        if ((e.wing || e.twin) && !reduced.matches) {
+        if ((e.wing || e.twin || e.bubbled) && !reduced.matches) {
           gauge.querySelector('svg')!.animate([
             { opacity: 1 }, { opacity: .08, offset: .12 }, { opacity: .08, offset: .8 }, { opacity: 1 },
           ], 520);
@@ -190,7 +218,11 @@ export function feedback(events: FlightEvent[], s: Flight): void {
         if (e.promoted && !reduced.matches) {
           combo.animate([{ transform: 'scale(1.3) rotate(-4deg)' }, { transform: 'scale(1)' }], 240);
         }
-        const title = e.late ? 'In extremis !' : e.twin ? 'Duo !' : e.promoted ? 'Série ×' + e.multiplier : '';
+        const title = e.late ? 'In extremis !'
+          : e.bubbled ? 'Bulle !'
+          : e.comet ? 'Comète !'
+          : e.twin ? 'Duo !'
+          : e.promoted ? 'Série ×' + e.multiplier : '';
         const pair = e.twin ? points.querySelector<HTMLElement>('[data-cat="' + e.twin + '"]') : null;
         const total = e.points + Number(pair?.dataset.value ?? 0);
         pair?.remove();
@@ -210,6 +242,8 @@ export function feedback(events: FlightEvent[], s: Flight): void {
 export function updateHud(s: Flight): void {
   score.textContent = count(s.score);
   get('wave').textContent = `Vague ${s.wave}`;
+  waveTheme.hidden = s.wave === 1;
+  if (!waveTheme.hidden) waveTheme.textContent = waveTitle(s.wave, s.theme);
   hearts.setAttribute('aria-label', s.lives + (s.lives === 1 ? ' vie' : ' vies'));
   Array.from(hearts.children).forEach((heart, i) => heart.classList.toggle('lost', i >= s.lives));
   combo.hidden = s.combo < 2;

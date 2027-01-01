@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TICK_HZ } from './constants';
-import { clampTarget, createFlight, drainFlightEvents, equip, EXIT, resizeFlight, stepFlight } from './flight';
+import { clampTarget, createFlight, drainFlightEvents, equip, EXIT, resizeFlight, stepFlight, themeOf } from './flight';
 import type { Drone, Drop, Flight, FlightInput, Weapon } from './flight';
 
 function drop(kind: Drop['kind'], id = 1, x = 0, y = -6.5): Drop {
@@ -439,6 +439,15 @@ describe('Pilotage et figures', () => {
     expect(s.charge).toBe(0);
   });
 
+  it('attribue la cause storm à un orbe d’orage heurté', () => {
+    const s = createFlight(24, 16);
+    s.drops = [drop('storm')];
+    stepFlight(s);
+    expect(s.lives).toBe(2);
+    expect(s.lostLives).toEqual(['storm']);
+    expect(drainFlightEvents(s)).toMatchObject([{ type: 'bomb', damage: true, cause: 'storm', variant: 3 }]);
+  });
+
   it('ne produit qu’un impact par cible et par rayon continu', () => {
     const s = arena('laser');
     s.drones.push(drone(0, 6));
@@ -446,5 +455,165 @@ describe('Pilotage et figures', () => {
     expect(s.events.filter(e => e.type === 'impact')).toMatchObject([
       { id: -99, damage: 2, weapon: 'laser' },
     ]);
+  });
+});
+
+describe('Évolution, météo et nouveaux défis', () => {
+  it('déploie neuf premières vagues distinctes puis alterne les tempêtes sans répétition immédiate', () => {
+    const firstNine = Array.from({ length: 9 }, (_, i) => themeOf(i + 1, 77));
+    expect(new Set(firstNine).size).toBe(9);
+    expect(firstNine).toEqual([
+      'clair', 'brise', 'baron', 'bulles', 'orage', 'volt', 'cometes', 'ciseaux', 'jumeaux',
+    ]);
+    for (let seed = 1; seed <= 12; seed++) {
+      let previous = '';
+      for (let wave = 10; wave <= 30; wave++) {
+        const theme = themeOf(wave, seed);
+        if (wave % 3 !== 0) {
+          expect(theme).not.toBe(previous);
+          previous = theme;
+        }
+      }
+    }
+  });
+
+  it('une bulle absorbe un premier tir mais récompense une capture directe au vaisseau', () => {
+    const byShot = arena('laser');
+    byShot.drops = [{ ...drop('cat', 1, 0, 2), bubble: true }];
+    stepFlight(byShot);
+    expect(byShot.caught).toBe(0);
+    expect(byShot.drops[0].bubble).toBe(false);
+    expect(drainFlightEvents(byShot)).toMatchObject([{ type: 'pop', id: 1 }]);
+    // Le même rayon laser ne capture pas le chaton tout juste libéré de sa bulle.
+    advance(byShot, 15);
+    expect(byShot.caught).toBe(0);
+    // La salve suivante (recharge de 110 ticks au niveau 1) le sauve normalement.
+    advance(byShot, 96);
+    expect(byShot.caught).toBe(1);
+
+    const byShip = createFlight(24, 9);
+    byShip.drops = [{ ...drop('cat', 2, 0, -6.5), bubble: true }];
+    stepFlight(byShip);
+    expect(byShip).toMatchObject({ caught: 1, score: 200, coins: 2, charge: 20 });
+    expect(drainFlightEvents(byShip)).toMatchObject([{ type: 'catch', id: 2, bubbled: true, points: 200 }]);
+  });
+
+  it('les orbes d’orage résistent aux armes, laissent filtrer le laser, chargent au frôlement et cèdent à la NOVA', () => {
+    const cannonRun = arena('cannon');
+    cannonRun.drops = [drop('storm', 1, 0, 0), drop('cat', 2, 0, 3)];
+    advance(cannonRun, 35);
+    expect(cannonRun.drops.map(d => d.kind)).toEqual(['storm', 'cat']);
+    expect(cannonRun.events).toContainEqual(expect.objectContaining({ type: 'impact', id: 1, damage: 0 }));
+
+    const laserRun = arena('laser');
+    laserRun.drops = [drop('storm', 1, 0, 0), drop('cat', 2, 0, 3)];
+    stepFlight(laserRun);
+    expect(laserRun.caught).toBe(1);
+    expect(laserRun.drops.map(d => d.kind)).toEqual(['storm']);
+
+    const rocketRun = arena('rocket');
+    rocketRun.drops = [{ ...drop('storm', 1, 0, 2), vy: 0 }, { ...drop('cat', 2, 2.2, 5), vy: 0 }];
+    advance(rocketRun, 20);
+    expect(rocketRun.shots[0].vx).toBeGreaterThan(0);
+
+    const grazeRun = createFlight(24, 3);
+    grazeRun.drops = [drop('storm', 1, 1.75, -6.5)];
+    advance(grazeRun, 26);
+    expect(grazeRun.charge).toBe(8);
+
+    grazeRun.charge = 100;
+    grazeRun.drops = [drop('storm', 3, 0, 1)];
+    stepFlight(grazeRun, { nova: true });
+    expect(grazeRun).toMatchObject({ score: 100, coins: 2, drops: [] });
+  });
+
+  it('les chatons comètes s’annoncent en haut avant de plonger et rapportent un bonus', () => {
+    const s = createFlight(24, 14);
+    s.drops = [];
+    s.wave = 7;
+    s.row = 72; // Début de la vague 7 (Pluie filante).
+    s.nextRowTick = 1;
+    stepFlight(s);
+    const comet = s.drops.find(d => d.comet);
+    expect(comet).toBeDefined();
+    const hoverVy = comet!.vy;
+    expect(Math.abs(hoverVy)).toBeLessThan(3);
+    advance(s, 70, { dx: -1 });
+    expect(Math.abs(comet!.vy)).toBeGreaterThan(Math.abs(hoverVy) * 4);
+
+    const catchRun = createFlight(24, 8);
+    catchRun.drops = [{ ...drop('cat', 1, 0, -6.5), comet: true }];
+    stepFlight(catchRun);
+    expect(catchRun).toMatchObject({ caught: 1, score: 250, coins: 3, charge: 18 });
+    expect(drainFlightEvents(catchRun)).toMatchObject([{ type: 'catch', comet: true, points: 250 }]);
+  });
+
+  it('varie les boss (Volt en vague 6, Jumeaux en vague 9) et renforce les boss d’élite face à la NOVA', () => {
+    const voltWave = arena('cannon');
+    voltWave.row = 60;
+    voltWave.nextRowTick = 1;
+    stepFlight(voltWave);
+    expect(voltWave.wave).toBe(6);
+    expect(voltWave.drones).toMatchObject([{ boss: true, role: 'volt' }]);
+    advance(voltWave, 2 * TICK_HZ);
+    expect(voltWave.drops.some(d => d.kind === 'storm')).toBe(true);
+
+    const twinWave = arena('cannon');
+    twinWave.row = 96;
+    twinWave.nextRowTick = 1;
+    stepFlight(twinWave);
+    expect(twinWave.wave).toBe(9);
+    expect(twinWave.drones).toHaveLength(2);
+    expect(twinWave.drones.every(d => d.boss && d.role === 'twins')).toBe(true);
+    // Abattre un seul jumeau ne termine pas la vague 9.
+    twinWave.drones[0].hp = 0;
+    twinWave.row = 108;
+    twinWave.nextRowTick = twinWave.tick + 1;
+    stepFlight(twinWave);
+    expect(twinWave.wave).toBe(9);
+    expect(twinWave.drones).toHaveLength(1);
+
+    const eliteWave = arena('cannon');
+    eliteWave.row = 132; // Vague 12 : Baron Élite.
+    eliteWave.nextRowTick = 1;
+    stepFlight(eliteWave);
+    expect(eliteWave.wave).toBe(12);
+    for (let n = 0; n < 2; n++) {
+      eliteWave.charge = 100;
+      stepFlight(eliteWave, { nova: true });
+    }
+    // Deux supernovas ne suffisent plus à éliminer un boss d'élite sans combattre.
+    expect(eliteWave.drones[0].hp).toBeGreaterThan(0);
+  });
+
+  it('l’escalade finit par submerger même un pilote actif équipé au niveau maximum bien avant la vague 100', () => {
+    for (const weapon of weapons) {
+      const s = createFlight(22, 2026);
+      equip(s, weapon, 3);
+      let input: FlightInput = {};
+      while (!s.ended && s.wave < 100) {
+        if (s.tick % 12 === 0) {
+          const urgent = s.drops
+            .filter(d => d.kind === 'cat' && d.y < 8.5)
+            .sort((a, b) => a.y - b.y)[0];
+          const threats = s.drops.filter(d => (d.kind === 'bomb' || d.kind === 'storm') &&
+            Math.abs(d.y - s.ship.y) < 3.2 && Math.abs(d.x - s.ship.x) < 2.5);
+          let goalX = urgent ? urgent.x : 0;
+          if (threats.length) {
+            const push = threats[0].x >= s.ship.x ? -3.4 : 3.4;
+            goalX += push;
+          }
+          input = {
+            target: { x: goalX, y: urgent?.bubble ? Math.min(2, Math.max(-5.5, urgent.y)) : -6.2 },
+            nova: s.charge === 100 && (threats.length > 0 || s.drops.filter(d => d.kind === 'cat').length >= 4),
+          };
+        }
+        stepFlight(s, input);
+        input.nova = false;
+      }
+      expect(s.ended).toBe(true);
+      expect(s.wave).toBeGreaterThanOrEqual(4);
+      expect(s.wave).toBeLessThan(45);
+    }
   });
 });

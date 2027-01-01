@@ -3,8 +3,8 @@ import {
   MathUtils, PerspectiveCamera, Points, PointsMaterial, Scene, Sprite, SpriteMaterial,
   WebGLRenderer,
 } from 'three';
-import { EXIT, speedX, SPEED_Y, type Drop, type Flight, type FlightEvent } from '../sim/flight';
-import { createBomb, createStar, Kitten } from './models';
+import { EXIT, speedX, SPEED_Y, type Drop, type Flight, type FlightEvent, type WaveTheme } from '../sim/flight';
+import { createBomb, createStar, createStormOrb, Kitten } from './models';
 import { Pilot, Landing, falling } from './actors';
 import { NOVA_PULL, WAVE_SPEED } from './timing';
 import { Effects } from './effects';
@@ -57,6 +57,22 @@ function air() {
   return new Points(geo, material);
 }
 
+const skyFilters: Record<WaveTheme, string> = {
+  clair: '',
+  brise: 'hue-rotate(-10deg) saturate(1.08)',
+  baron: 'hue-rotate(18deg) saturate(1.1)',
+  bulles: 'hue-rotate(-22deg) saturate(1.16) brightness(1.03)',
+  orage: 'hue-rotate(34deg) saturate(1.18) brightness(.93)',
+  volt: 'hue-rotate(46deg) saturate(1.25) brightness(.9)',
+  cometes: 'hue-rotate(24deg) saturate(1.2)',
+  ciseaux: 'hue-rotate(-16deg) saturate(1.14)',
+  jumeaux: 'hue-rotate(62deg) saturate(1.18) brightness(.94)',
+  cyclone: 'hue-rotate(-30deg) saturate(1.22) brightness(.96)',
+  meteores: 'hue-rotate(30deg) saturate(1.24) brightness(.95)',
+  bourrasque: 'hue-rotate(14deg) saturate(1.18) brightness(.95)',
+  supercellule: 'hue-rotate(52deg) saturate(1.28) brightness(.89)',
+};
+
 export class SkyScene {
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(35, 1, .1, 90);
@@ -72,8 +88,10 @@ export class SkyScene {
   private readonly sky = document.querySelector<HTMLElement>('#sky')!;
   private readonly halos = {
     cat: new SpriteMaterial({ map: this.dust.material.map, opacity: .62, depthWrite: false }),
+    comet: new SpriteMaterial({ map: this.dust.material.map, color: 0xffb82e, opacity: .9, depthWrite: false }),
     star: new SpriteMaterial({ map: this.dust.material.map, color: 0xfff242, depthWrite: false }),
     bomb: new SpriteMaterial({ map: this.dust.material.map, color: 0xff4e2b, depthWrite: false }),
+    storm: new SpriteMaterial({ map: this.dust.material.map, color: 0x36e9ff, opacity: .88, depthWrite: false }),
   };
   private readonly flash = new Sprite(new SpriteMaterial({
     map: this.dust.material.map, color: 0xfffbe3, transparent: true, depthWrite: false,
@@ -84,6 +102,7 @@ export class SkyScene {
   private speed = 0;
   private pan = 0;
   private lift = 0;
+  private wind = 0;
   private time = 0;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -116,7 +135,7 @@ export class SkyScene {
     this.pilot.reset();
     this.arsenal.reset();
     this.fx.reset();
-    this.jolt = this.speed = this.pan = this.lift = this.time = 0;
+    this.jolt = this.speed = this.pan = this.lift = this.wind = this.time = 0;
     this.novaAge = 1;
     this.flash.visible = false;
     this.sky.style.setProperty('--pan', '0');
@@ -142,6 +161,7 @@ export class SkyScene {
       if (e.type === 'catch') {
         const cat = this.figures.get(e.id);
         if (!(cat instanceof Kitten)) continue;
+        cat.setBubble(false);
         this.figures.delete(e.id);
         this.pilot.catch(e);
         const landing = new Landing(cat, e, delay);
@@ -169,8 +189,7 @@ export class SkyScene {
         this.flash.position.set(e.x, e.y, -.5);
       }
       if (e.type === 'wave') {
-        const hue = [0, 17, -11, 32][(e.wave - 1) % 4];
-        this.sky.style.filter = 'hue-rotate(' + hue + 'deg)';
+        this.sky.style.filter = skyFilters[e.theme];
       }
     }
   }
@@ -178,26 +197,42 @@ export class SkyScene {
   private place(d: Drop, ship: Flight['ship']): void {
     let figure = this.figures.get(d.id);
     if (!figure) {
-      figure = d.kind === 'cat' ? new Kitten(d.variant) : d.kind === 'star' ? createStar() : createBomb();
-      const light = new Sprite(this.halos[d.kind]);
+      figure = d.kind === 'cat' ? new Kitten(d.variant)
+        : d.kind === 'star' ? createStar()
+        : d.kind === 'storm' ? createStormOrb()
+        : createBomb();
+      const haloKind = d.kind === 'cat' && d.comet ? 'comet' : d.kind;
+      const light = new Sprite(this.halos[haloKind]);
       light.position.z = -.65;
-      light.scale.setScalar(d.kind === 'star' ? 3.4 : 2.9);
+      light.scale.setScalar(d.comet ? 3.8 : d.kind === 'star' || d.kind === 'storm' ? 3.4 : 2.9);
       figure.add(light);
       this.figures.set(d.id, figure);
       this.scene.add(figure);
     }
-    if (figure instanceof Kitten) falling(figure, d, ship, this.time, reduced.matches);
+    const angle = this.time * 2.8 + d.id * 3.7;
+    const wobble = Math.sin(angle);
+    if (figure instanceof Kitten) {
+      falling(figure, d, ship, this.time, reduced.matches);
+      figure.setBubble(!!d.bubble, reduced.matches ? 0 : Math.sin(angle * 1.6));
+    }
     const dive = reduced.matches ? 0 : MathUtils.smoothstep(d.y, 7.5, 10.9);
     // Les nouveaux arrivants quittent la profondeur avant d'atteindre le pilote.
     const depth = 1 + .28 * dive;
     figure.position.set(d.x * depth, d.y * depth, distance * (1 - depth));
-    const angle = this.time * 2.8 + d.id * 3.7;
-    const wobble = Math.sin(angle);
-    const turn = d.kind === 'star' ? Math.sin(angle * .85) * .89 : Math.cos(angle) * .24;
-    figure.rotation.set(d.y * .024 + .1 * wobble, -d.x * .024 + turn,
-      wobble * (d.kind === 'cat' ? .32 : .19) + dive * (d.id % 2 ? 1 : -1) * Math.PI);
+    if (d.kind === 'storm') {
+      const spin = reduced.matches ? 0 : this.time * 4.2 + d.id;
+      figure.rotation.set(.28 * Math.sin(spin * .7), spin * .9, -spin * .55);
+    } else {
+      const charging = d.comet && d.y > 8.2 && d.vy > -3.8;
+      const turn = d.kind === 'star' ? Math.sin(angle * .85) * .89 : Math.cos(angle) * .24;
+      const tilt = charging && !reduced.matches ? .48 * Math.sin(this.time * 18 + d.id) : wobble * (d.kind === 'cat' ? .32 : .19);
+      figure.rotation.set(d.y * .024 + .1 * wobble, -d.x * .024 + turn,
+        tilt + dive * (d.id % 2 ? 1 : -1) * Math.PI);
+    }
     const arrival = MathUtils.smoothstep(11 - d.y, 0, 2.25);
-    figure.scale.setScalar(arrival * (d.kind === 'star' ? 1 + wobble * .09 : 1.06));
+    const pulse = d.comet ? 1.08 + .07 * Math.sin(this.time * 14 + d.id)
+      : d.kind === 'star' || d.kind === 'storm' ? 1 + wobble * .09 : 1.06;
+    figure.scale.setScalar(arrival * pulse);
   }
 
   private land(s: Flight, dt: number, roll: number): void {
@@ -252,6 +287,7 @@ export class SkyScene {
     this.frameCamera(s, dt, quiet);
     this.pan = quiet ? 0 : MathUtils.damp(this.pan, s.ship.x / s.width, 3, dt);
     this.lift = quiet ? 0 : MathUtils.damp(this.lift, (s.ship.y + 7.5) / 14, 3, dt);
+    this.wind = quiet ? 0 : MathUtils.damp(this.wind, s.wind, 2.2, dt);
     this.sky.style.setProperty('--pan', this.pan.toFixed(4));
     this.sky.style.setProperty('--lift', this.lift.toFixed(4));
     for (const [id, obj] of this.figures) {
@@ -268,7 +304,9 @@ export class SkyScene {
     if (!quiet) {
       for (let i = 0; i < dots.count; i++) {
         const y = dots.getY(i) - dt * (1.6 + i % 5 + this.speed * 6);
+        const x = dots.getX(i) + dt * this.wind * (4.5 + (i % 4) * 1.8);
         dots.setY(i, y < -21 ? y + 42 : y);
+        dots.setX(i, x > 34 ? x - 68 : x < -34 ? x + 68 : x);
       }
       dots.needsUpdate = true;
     }

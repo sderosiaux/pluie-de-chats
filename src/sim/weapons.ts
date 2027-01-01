@@ -68,6 +68,7 @@ function active(target: Target): boolean {
   // Un objet encore dans l'animation d'arrivée ne doit pas exploser hors champ.
   if (target.y > 9 || target.y < -10) return false;
   if ('hp' in target) return target.hp > 0;
+  if (target.popGuard && target.popGuard > 0) return false;
   return !target.shot && target.kind !== 'star';
 }
 
@@ -77,6 +78,8 @@ function guide(s: Flight, shot: Shot): void {
   let best = Infinity;
   function consider(t: Target): void {
     if (!active(t)) return;
+    // Les missiles contournent les orbes d'orage indestructibles pour viser une vraie cible.
+    if ('kind' in t && t.kind === 'storm') return;
     const dx = Math.abs(t.x - shot.x), dy = t.y - shot.y;
     if (dy < 0 || dx > dy * 1.55 + 1) return;
     if ('kind' in t && t.kind === 'cat' && dx > s.width * 0.28) return;
@@ -96,8 +99,10 @@ function guide(s: Flight, shot: Shot): void {
 function intersects(shot: Shot, target: Target): boolean {
   if (!active(target)) return false;
   const boss = 'boss' in target && target.boss;
-  const rx = boss ? 2.2 : 'hp' in target ? 1.12 : 0.86;
-  const ry = boss ? 1.55 : 0.86;
+  const twinScale = boss && target.role === 'twins' ? 0.94 : 1;
+  const bubbled = 'kind' in target && !!target.bubble;
+  const rx = boss ? 2.2 * twinScale : 'hp' in target ? 1.12 : bubbled ? 1.06 : 0.86;
+  const ry = boss ? 1.55 * twinScale : bubbled ? 1.06 : 0.86;
   const dx = target.x - shot.x, dy = target.y - shot.y;
   if (shot.kind === 'laser') {
     return dy >= -ry && Math.abs(dx) <= rx + laserWidth(shot.level) / 2;
@@ -107,8 +112,29 @@ function intersects(shot: Shot, target: Target): boolean {
   return x * x + y * y <= 1;
 }
 
-function hit(s: Flight, shot: Shot, target: Target): void {
+function hit(s: Flight, shot: Shot, target: Target, fromBlast = false): void {
   if (!('hp' in target)) {
+    if (target.kind === 'storm') {
+      if (fromBlast) return;
+      if (shot.kind === 'laser') {
+        if (target.lastLaser === shot.id) return;
+        target.lastLaser = shot.id;
+      }
+      s.events.push({
+        type: 'impact', id: target.id, x: target.x, y: target.y, weapon: shot.kind, damage: 0,
+        vx: shot.vx - target.vx, vy: shot.vy - target.vy,
+      });
+      return;
+    }
+    if (target.kind === 'cat' && target.bubble) {
+      target.bubble = false;
+      target.popGuard = shot.kind === 'laser' ? Math.max(10, shot.life + 1) : 10;
+      s.events.push({
+        type: 'pop', id: target.id, x: target.x, y: target.y,
+        vx: shot.vx - target.vx, vy: shot.vy - target.vy,
+      });
+      return;
+    }
     target.shot = shot;
     return;
   }
@@ -131,7 +157,7 @@ function detonate(s: Flight, shot: Shot): void {
   const radius = 2.6 + (shot.level - 1) * Math.min(0.7, s.width * 0.04);
   const blast = (t: Target) => {
     const dx = t.x - shot.x, dy = t.y - shot.y;
-    if (active(t) && dx * dx + dy * dy <= radius * radius) hit(s, shot, t);
+    if (active(t) && dx * dx + dy * dy <= radius * radius) hit(s, shot, t, true);
   };
   for (const d of s.drones) blast(d);
   for (const d of s.drops) blast(d);
