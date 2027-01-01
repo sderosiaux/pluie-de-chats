@@ -1,6 +1,6 @@
 import { FlightClock } from './timing';
 import { TICK_HZ } from '../sim/constants';
-import { clampTarget, createFlight, drainFlightEvents, equip, resizeFlight } from '../sim/flight';
+import { clampTarget, createFlight, drainFlightEvents, equipLoadout, resizeFlight } from '../sim/flight';
 import type { Flight, FlightInput } from '../sim/flight';
 import { SkyScene, viewport } from './scene';
 import { mixFlight, playShot, playSound, soundEvents, setMusicEnabled, setMusicState, setSoundEnabled, unlockAudio } from './audio';
@@ -140,8 +140,7 @@ function finish(s: Flight): void {
 function resume(): void {
   panel.close();
   changeMode('playing');
-  const { weapon, level } = loadout();
-  if (run) equip(run, weapon, level);
+  if (run) equipLoadout(run, loadout(), false);
   previous = undefined;
   canvas.focus({ preventScroll: true });
   animation = requestAnimationFrame(frame);
@@ -157,8 +156,7 @@ function start(): void {
     scene.reset();
     scene.resize();
     run = createFlight(viewport().width, crypto.getRandomValues(new Uint32Array(1))[0]);
-    const { weapon, level } = loadout();
-    equip(run, weapon, level);
+    equipLoadout(run, loadout(), true);
     scene.render(run, 0);
   } catch (error) {
     console.error(error);

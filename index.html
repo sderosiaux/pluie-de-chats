@@ -162,7 +162,7 @@
         <p><b>Pilote</b> au doigt, à la souris ou avec les flèches. Glisse sous le chat pour bien le voir.</p>
         <p><b>Tes tirs automatiques</b> sauvent les chatons et détruisent bombes et drones. Chaque chat manqué te coûte une vie.</p>
         <p><b>Chaque averse innove</b> : brises tournantes, chatons en bulle à cueillir en vol, comètes filantes, orbes d’orage blindés et boss variés.</p>
-        <p><b>Achète des armes</b> avec tes pièces. Touche ton canon en haut à droite ou appuie sur B.</p>
+        <p><b>Compose ton build</b> à l’armurerie (canon en haut à droite ou touche B) : combine une arme, jusqu’à deux modules tactiques et un noyau de supernova.</p>
         <p><b>La supernova</b> sauve tous les chats à l’écran. Attrape les étoiles ou frôle les bombes pour la charger. Quand « NOVA ! » s’affiche, touche brièvement l’écran, clique ou appuie sur Espace.</p>
       </div>
       <div id="results" hidden>
@@ -197,7 +197,15 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path class="lines" d="m6 6 12 12M6 18 18 6"/></svg>
         </button>
       </header>
-      <div id="stock"></div>
+      <div id="build-bar" aria-label="Configuration équipée"></div>
+      <div class="shop-tabs" role="tablist" aria-label="Catégories de l’armurerie">
+        <button type="button" role="tab" id="tab-weapons" aria-selected="true" aria-controls="stock">Armes</button>
+        <button type="button" role="tab" id="tab-modules" aria-selected="false" aria-controls="stock-modules">Modules <small id="mod-count">0/2</small></button>
+        <button type="button" role="tab" id="tab-cores" aria-selected="false" aria-controls="stock-cores">Supernova</button>
+      </div>
+      <div id="stock" class="stock-grid" role="tabpanel" aria-labelledby="tab-weapons"></div>
+      <div id="stock-modules" class="stock-grid" role="tabpanel" aria-labelledby="tab-modules" hidden></div>
+      <div id="stock-cores" class="stock-grid cores-grid" role="tabpanel" aria-labelledby="tab-cores" hidden></div>
       <div id="shop-status" role="status"></div>
       <p id="store-warning" hidden>Stockage indisponible. Tes achats dureront jusqu’à la fermeture de la page.</p>
       <button id="launch" class="primary" autofocus>Jouer</button>

@@ -1,5 +1,5 @@
 import { TICK_HZ } from '../sim/constants';
-import { EXIT, type DamageCause, type Flight, type FlightEvent, type WaveTheme } from '../sim/flight';
+import { EXIT, type CoreId, type DamageCause, type Flight, type FlightEvent, type WaveTheme } from '../sim/flight';
 import { read, write } from './storage';
 import { viewport } from './scene';
 
@@ -37,6 +37,12 @@ const themeTitles: Record<WaveTheme, string> = {
   meteores: 'Pluie de météores',
   bourrasque: 'Bourrasque croisée',
   supercellule: 'Super-cellule',
+};
+
+const coreCalls: Record<CoreId, string> = {
+  nova: 'NOVA !',
+  chrono: 'CHRONO !',
+  pulsar: 'PULSAR !',
 };
 
 function waveTitle(wave: number, theme: WaveTheme, full = false): string {
@@ -173,12 +179,19 @@ function pop(x: number, y: number, label: string, color: string, s: Flight, feat
 }
 
 export function feedback(events: FlightEvent[], s: Flight): void {
-  const nova = events.some(e => e.type === 'nova');
+  const novaEvent = events.find(e => e.type === 'nova');
+  const nova = !!novaEvent;
   const bossFallen = events.some(e => e.type === 'kill' && e.variant) && !s.drones.some(d => d.boss);
-  if (nova) {
+  if (novaEvent) {
     const total = events.reduce((sum, e) => sum + ('points' in e ? e.points : 0), 0);
     points.replaceChildren();
-    announce((bossFallen ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
+    if (novaEvent.core === 'chrono') {
+      announce('Distorsion Chrono !' + (total ? ' +' + count(total) : ''));
+    } else if (novaEvent.core === 'pulsar') {
+      announce('Pulsar doré !' + (total ? ' +' + count(total) : ''));
+    } else {
+      announce((bossFallen ? 'Boss vaincu ! +' : 'Supernova ! +') + count(total));
+    }
     if (!taught) {
       taught = true;
       write(NOVA, '1');
@@ -205,8 +218,12 @@ export function feedback(events: FlightEvent[], s: Flight): void {
           pop(e.x, e.y, '+' + count(e.points), 'bonus', s);
         }
         break;
+      case 'shield':
+        if (e.ready) pop(e.x, e.y, 'Égide prête !', 'skill', s);
+        else pop(e.x, e.y, e.savedCat ? 'Sauvé !' : 'Bloqué !', 'skill', s, 'Égide !');
+        break;
       case 'graze':
-        pop(e.x, e.y, e.charge ? '+' + e.charge + ' %' : '', 'skill', s, 'Frôlé !');
+        pop(e.x, e.y, e.charge ? '+' + e.charge + ' %' : '', 'skill', s, e.zapped ? 'Voltaïque !' : 'Frôlé !');
         break;
       case 'catch': {
         if (nova) break;
@@ -245,20 +262,29 @@ export function updateHud(s: Flight): void {
   waveTheme.hidden = s.wave === 1;
   if (!waveTheme.hidden) waveTheme.textContent = waveTitle(s.wave, s.theme);
   hearts.setAttribute('aria-label', s.lives + (s.lives === 1 ? ' vie' : ' vies'));
-  Array.from(hearts.children).forEach((heart, i) => heart.classList.toggle('lost', i >= s.lives));
+  Array.from(hearts.children).forEach((heart, i) => {
+    (heart as HTMLElement).style.display = i >= s.maxLives ? 'none' : '';
+    heart.classList.toggle('lost', i >= s.lives);
+  });
   combo.hidden = s.combo < 2;
-  combo.classList.toggle('maximum', s.multiplier === 5);
+  const maxMult = s.modules.includes('overclock') ? 8 : 5;
+  combo.classList.toggle('maximum', s.multiplier >= maxMult);
   combo.textContent = `Série ${s.combo}` + (s.multiplier > 1 ? ` · ×${s.multiplier}` : '');
   gauge.style.setProperty('--fill', String(s.charge));
   gauge.setAttribute('aria-valuenow', String(s.charge));
   const ready = s.charge === 100 && !s.ended;
   gauge.classList.toggle('ready', ready);
+  const label = taught ? coreCalls[s.core] : (!taught && touch.matches) ? 'Touche l’écran !' : 'Clique ou Espace !';
+  if (call.hidden === ready && call.querySelector('span')!.textContent !== label) {
+    call.querySelector('span')!.textContent = label;
+    callWidth = call.offsetWidth;
+  }
   if (call.hidden !== ready) return;
   call.hidden = !ready;
   const lesson = !taught && touch.matches;
   call.classList.toggle('lesson', lesson);
   call.querySelector('use')!.setAttribute('href', lesson ? '#finger' : '#bolt');
-  call.querySelector('span')!.textContent = taught ? 'NOVA !' : lesson ? 'Touche l’écran !' : 'Clique ou Espace !';
+  call.querySelector('span')!.textContent = label;
   callWidth = call.offsetWidth;
 }
 

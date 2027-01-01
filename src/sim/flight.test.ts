@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TICK_HZ } from './constants';
-import { clampTarget, createFlight, drainFlightEvents, equip, EXIT, resizeFlight, stepFlight, themeOf } from './flight';
+import { clampTarget, createFlight, drainFlightEvents, equip, equipLoadout, EXIT, resizeFlight, stepFlight, themeOf } from './flight';
 import type { Drone, Drop, Flight, FlightInput, Weapon } from './flight';
 
 function drop(kind: Drop['kind'], id = 1, x = 0, y = -6.5): Drop {
@@ -217,7 +217,7 @@ describe('Averses', () => {
   });
 });
 
-const weapons: Weapon[] = ['cannon', 'spread', 'laser', 'rocket'];
+const weapons: Weapon[] = ['cannon', 'spread', 'tesla', 'laser', 'boomerang', 'rocket'];
 
 function arena(weapon: Weapon): Flight {
   const s = createFlight(24, 5);
@@ -615,5 +615,124 @@ describe('Évolution, météo et nouveaux défis', () => {
       expect(s.wave).toBeGreaterThanOrEqual(4);
       expect(s.wave).toBeLessThan(45);
     }
+  });
+});
+
+describe('Builds, armes avancées, modules et noyaux spéciaux', () => {
+  it('l’Arc Tesla rebondit en chaîne et utilise les orbes d’orage comme relais conducteurs', () => {
+    const s = arena('tesla');
+    equip(s, 'tesla', 2);
+    // L'orbe en (0, 0) sert de relais vers le chaton éloigné en (5.2, 1.5), hors de portée sans relais.
+    s.drops = [
+      { ...drop('storm', 1, 0, 0), vy: 0 },
+      { ...drop('cat', 2, 5.2, 1.5), vy: 0 },
+      { ...drop('bomb', 3, 7.6, 2.2), vy: 0 },
+    ];
+    advance(s, 30);
+    expect(s.caught).toBe(1);
+    expect(s.drops.map(d => d.kind)).toEqual(['storm']);
+    expect(s.charge).toBeGreaterThanOrEqual(13); // +3 % du relais d'orage + 10 % du chat sauvé.
+    expect(s.events.filter(e => e.type === 'arc').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('le Chakram solaire éclate une bulle à l’aller puis sauve le chaton au retour', () => {
+    const s = arena('boomerang');
+    s.drops = [{ ...drop('cat', 1, 0, 0.5), vy: 0, bubble: true }];
+    advance(s, 35);
+    expect(s.drops[0].bubble).toBe(false);
+    expect(s.caught).toBe(0);
+    // Le disque culmine à hauteur des boss puis redescend en sauvant le chaton libéré.
+    advance(s, 185);
+    expect(s.caught).toBe(1);
+
+    const dual = arena('boomerang');
+    equip(dual, 'boomerang', 3);
+    stepFlight(dual);
+    expect(dual.shots).toHaveLength(2);
+    expect(Math.sign(dual.shots[0].vx)).toBe(-Math.sign(dual.shots[1].vx));
+  });
+
+  it('les modules Aimant, Bobine, Ailes vives, Drone Ronron, Égide et Surcharge transforment le vol', () => {
+    // Aimant stellaire : aspire une étoile décalée et ajoute +2 pièces bonus.
+    const mag = createFlight(24, 7);
+    equipLoadout(mag, { weapon: 'cannon', level: 1, modules: ['magnet'] }, true);
+    mag.drops = [{ ...drop('star', 1, 3.9, -6.2), vy: -1 }];
+    mag.nextShotTick = 500;
+    advance(mag, 55);
+    expect(mag.coins).toBe(5);
+
+    // Bobine voltaïque : double la charge de frôlement et foudroie la bombe frôlée.
+    const dyn = createFlight(24, 7);
+    equipLoadout(dyn, { weapon: 'cannon', level: 1, modules: ['dynamo'] }, true);
+    dyn.drops = [drop('bomb', 1, 1.85, -6.5)];
+    dyn.nextShotTick = 500;
+    advance(dyn, 30);
+    expect(dyn).toMatchObject({ charge: 10, coins: 2, score: 100, drops: [] });
+
+    // Dôme Égide : sauve un chaton manqué sans briser la série, puis se recharge en 12 sauvetages.
+    const aegis = createFlight(24, 7);
+    equipLoadout(aegis, { weapon: 'cannon', level: 1, modules: ['aegis'] }, true);
+    aegis.combo = 6;
+    aegis.multiplier = 2;
+    expect(aegis.shield).toBe(true);
+    aegis.drops = [drop('cat', 1, 8, EXIT - 0.1)];
+    stepFlight(aegis);
+    expect(aegis).toMatchObject({ lives: 3, shield: false, caught: 1, combo: 7 });
+    advance(aegis, aegis.invulnerable);
+    for (let i = 2; i < 14; i++) {
+      aegis.drops = [drop('cat', i)];
+      stepFlight(aegis);
+    }
+    expect(aegis.shield).toBe(true);
+
+    // Surcharge ×8 + Ailes vives : 2 vies max, +50 % points au vaisseau, dégâts +1 et série jusqu'à ×8.
+    const hot = createFlight(24, 7);
+    equipLoadout(hot, { weapon: 'cannon', level: 1, modules: ['overclock', 'turbo'] }, true);
+    expect(hot).toMatchObject({ lives: 2, maxLives: 2 });
+    hot.combo = 35;
+    hot.drops = [drop('cat', 1)];
+    stepFlight(hot);
+    expect(hot.multiplier).toBe(8);
+    expect(hot.score).toBe(150 * 8);
+    expect(hot.coins).toBe(2);
+
+    // Drone Ronron : sauve de lui-même un chaton éloigné hors de l'axe du vaisseau.
+    const buddy = createFlight(24, 7);
+    equipLoadout(buddy, { weapon: 'cannon', level: 1, modules: ['wingman'] }, true);
+    buddy.nextShotTick = 999;
+    buddy.nextRowTick = 9999;
+    buddy.drops = [{ ...drop('cat', 1, 6.5, -2), vy: -1 }];
+    advance(buddy, 90);
+    expect(buddy.caught).toBe(1);
+  });
+
+  it('Distorsion Chrono ralentit le ciel sans casser la rotation, et Pulsar doré transmute les dangers', () => {
+    const chrono = createFlight(34, 33);
+    equipLoadout(chrono, { weapon: 'cannon', level: 1, core: 'chrono' }, true);
+    chrono.charge = 100;
+    const yBefore = chrono.drops[1].y;
+    stepFlight(chrono, { nova: true });
+    expect(chrono.chronoTicks).toBeGreaterThan(500);
+    advance(chrono, 60);
+    const slowedDrop = yBefore - chrono.drops[0].y;
+    // Le déplacement vertical sous Chrono est nettement ralenti et supporte la rotation.
+    expect(slowedDrop).toBeLessThan(2);
+    const snapshot = structuredClone(chrono.drops);
+    resizeFlight(chrono, 12);
+    resizeFlight(chrono, 34);
+    for (const [i, d] of chrono.drops.entries()) expect(d.x).toBeCloseTo(snapshot[i].x, 10);
+
+    const pulsar = createFlight(24, 19);
+    equipLoadout(pulsar, { weapon: 'cannon', level: 1, modules: ['magnet'], core: 'pulsar' }, true);
+    pulsar.charge = 100;
+    pulsar.drones.push(drone(3, 5));
+    pulsar.drops = [drop('bomb', 1, -2.5, -4), drop('storm', 2, 2.5, -4)];
+    stepFlight(pulsar, { nova: true });
+    expect(pulsar.drops.every(d => d.kind === 'star' && d.transmuted)).toBe(true);
+    expect(pulsar.shots.filter(b => b.kind === 'rocket')).toHaveLength(5);
+    // L'Aimant stellaire aspire ensuite les étoiles fraîchement transmutées.
+    advance(pulsar, 45);
+    expect(pulsar.drops).toHaveLength(0);
+    expect(pulsar.score).toBeGreaterThanOrEqual(500);
   });
 });

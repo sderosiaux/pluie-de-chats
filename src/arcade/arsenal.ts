@@ -3,16 +3,18 @@ import {
   Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, Scene, Shape,
   TorusGeometry, Vector2, Vector3,
 } from 'three';
-import type { Drone, DroneRole, Flight, FlightEvent, Shot, Weapon } from '../sim/flight';
+import { wingmanPos, type CoreId, type Drone, type DroneRole, type Flight, type FlightEvent, type ModuleId, type Shot, type Weapon } from '../sim/flight';
 import { laserWidth, SHOT_ORIGIN_Y } from '../sim/weapons';
 import { Sculpt } from './models';
 
 const navy = 0x171d45, metal = 0x47518b, cream = 0xfff9df, gold = 0xffaa12;
 const purple = 0x7722ed, pink = 0xff2158, aqua = 0x16e1ff, white = 0xffffff, sides = [-1, 1];
-const paints = {
+const paints: Record<Weapon, { shell: number; light: number; core: number }> = {
   cannon: { shell: 0x0064f6, light: 0x0cdeff, core: 0xbcffff },
   spread: { shell: 0xff4410, light: 0xff9900, core: 0xfff450 },
+  tesla: { shell: 0x3b28ff, light: 0x14f1ff, core: 0xe4ffff },
   laser: { shell: 0xc518ea, light: 0xff0e94, core: 0xffb7ea },
+  boomerang: { shell: 0xe86100, light: 0xffcb19, core: 0xfff8b8 },
   rocket: { shell: 0x009751, light: 0x55ed1a, core: 0xe9ff8c },
 };
 const enamel = new MeshStandardMaterial({ vertexColors: true, roughness: .34 });
@@ -66,8 +68,22 @@ function missile(p: Sculpt) {
   p.oval(light, [0, .038, .221], [.073, .073, .027]);
 }
 
+function chakramDisc(p: Sculpt, radius = 0.56) {
+  const { shell: amber, light, core } = paints.boomerang;
+  p.add(new TorusGeometry(radius, radius * 0.21, 10, 32), light, [0, 0, 0]);
+  p.add(new TorusGeometry(radius * 0.72, radius * 0.09, 8, 28), amber, [0, 0, 0.04]);
+  p.oval(navy, [0, 0, 0], [radius * 0.36, radius * 0.36, 0.12], 0, 0, 18);
+  p.oval(core, [0, 0, 0.07], [radius * 0.22, radius * 0.22, 0.09], 0, 0, 16);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    const bx = Math.cos(a) * radius * 1.08, by = Math.sin(a) * radius * 1.08;
+    p.oval(pink, [bx, by, 0], [radius * 0.28, radius * 0.12, 0.07], a + 0.55);
+    p.oval(core, [bx * 0.92, by * 0.92, 0.05], [radius * 0.13, radius * 0.06, 0.05], a + 0.55);
+  }
+}
+
 // Le même volume sert au montage sur les ailes et aux rendus transparents de la boutique.
-function weaponGeometry(kind: Weapon) {
+export function weaponGeometry(kind: Weapon) {
   return model(kind, p => {
     const { shell: paint, light, core } = paints[kind];
     shell(p, navy, [[0, -.78], [.42, -.78], [.489, -.715], [.489, -.419], [.343, .034], [0, .034]]);
@@ -103,6 +119,20 @@ function weaponGeometry(kind: Weapon) {
         p.oval(0xff6110, [x, .635, z], [.148, .055, .148]);
         p.oval(core, [x, .678, z], [.094, .029, .094]);
       }
+    } else if (kind === 'tesla') {
+      tube(p, navy, .26, .19, .68);
+      for (const n of [0, 1, 2]) {
+        const r = .44 - n * .055, y = .04 + n * .19;
+        ring(p, gold, y, r, .052);
+        ring(p, light, y + .055, r - .02, .036);
+      }
+      p.oval(paint, [0, .68, 0], [.26, .26, .26], 0, 0, 20);
+      p.oval(light, [0, .72, 0], [.21, .21, .21], 0, 0, 18);
+      p.oval(core, [-.05, .79, .14], [.085, .085, .06], -.3);
+      for (const s of sides) {
+        fin(p, gold, s, [[.38, -.08], [.58, .14], [.52, .62], [.39, .75], [.35, .42]]);
+        p.oval(light, [s * .49, .45, 0], [.04, .21, .04]);
+      }
     } else if (kind === 'laser') {
       tube(p, light, .224, .258, .63);
       for (const n of [0, 1, 2]) {
@@ -116,6 +146,15 @@ function weaponGeometry(kind: Weapon) {
         fin(p, paint, s, [[.386, -.167], [.575, .023], [.46, .709], [.382, .914], [.336, .309]]);
         p.oval(core, [s * .452, .258, .071], [.029, .273, .018], s * .144);
       }
+    } else if (kind === 'boomerang') {
+      tube(p, navy, .08, .36, .24);
+      ring(p, gold, .18, .39, .052);
+      for (const s of sides) {
+        fin(p, paint, s, [[.34, -.12], [.62, .16], [.58, .58], [.38, .44]]);
+      }
+      const disc = new Sculpt();
+      chakramDisc(disc, .46);
+      p.insert(disc.finish().rotateX(.35).translate(0, .52, .06));
     } else {
       tube(p, 0x015549, .042, .447, .284);
       ring(p, light, .082, .445, .052);
@@ -127,6 +166,126 @@ function weaponGeometry(kind: Weapon) {
         fin(p, light, s, [[.352, -.312], [.666, -.492], [.646, -.199], [.44, .094]]);
       }
     }
+  });
+}
+
+// Figurines 3D des modules et noyaux pour les rendus transparents de l'armurerie.
+export function badgeGeometry(id: ModuleId | CoreId): BufferGeometry {
+  return model('badge-' + id, p => {
+    switch (id) {
+      case 'magnet': {
+        const arch = new TorusGeometry(.52, .18, 14, 32, Math.PI);
+        p.add(arch, 0xf21d3f, [0, .1, 0]);
+        for (const s of sides) {
+          tube(p, 0xf21d3f, -.14, .18, .48, s * .52);
+          tube(p, cream, -.44, .185, .2, s * .52);
+          p.oval(aqua, [s * .52, -.62, 0], [.13, .06, .13]);
+        }
+        p.oval(gold, [0, .12, 0], [.22, .22, .12]);
+        break;
+      }
+      case 'dynamo': {
+        tube(p, navy, 0, .34, .92);
+        for (const y of [-.3, 0, .3]) {
+          ring(p, aqua, y, .48, .07);
+          ring(p, gold, y + .08, .42, .035);
+        }
+        for (const s of sides) p.oval(0x7b2cff, [0, s * .52, 0], [.38, .16, .38]);
+        p.oval(white, [0, .66, 0], [.16, .16, .16]);
+        break;
+      }
+      case 'turbo': {
+        for (const s of sides) {
+          const x = s * .34;
+          tube(p, 0xf21d3f, .06, .24, .72, x);
+          p.oval(cream, [x, .42, 0], [.238, .22, .238], 0, 0, 20);
+          ring(p, gold, .41, .242, .03, x);
+          tube(p, navy, -.36, .21, .18, x);
+          p.oval(aqua, [x, -.52, 0], [.17, .24, .17]);
+          fin(p, gold, s, [[.48, -.28], [.86, -.44], [.78, .12], [.48, .28]]);
+        }
+        ring(p, navy, .08, .36, .06);
+        break;
+      }
+      case 'aegis': {
+        p.oval(0x0088ee, [0, 0, -.06], [.72, .78, .24], 0, 0, 24);
+        p.oval(0x52f2ff, [0, 0, .06], [.58, .64, .22], 0, 0, 22);
+        p.add(new TorusGeometry(.68, .075, 10, 32), gold, [0, 0, .05]);
+        p.oval(white, [-.22, .26, .24], [.16, .08, .04], .55);
+        p.oval(gold, [0, -.02, .25], [.18, .22, .08]);
+        break;
+      }
+      case 'wingman': {
+        p.insert(wingmanGeometry().clone().scale(1.35, 1.35, 1.35));
+        break;
+      }
+      case 'overclock': {
+        p.oval(0x28123b, [0, 0, 0], [.62, .62, .34], 0, 0, 26);
+        p.add(new TorusGeometry(.66, .075, 10, 32), 0xff2158, [0, 0, .04]);
+        p.add(new TorusGeometry(.42, .055, 10, 28), gold, [0, 0, .31]);
+        for (let i = 0; i < 6; i++) {
+          const a = i * Math.PI / 3;
+          p.oval(i % 2 ? gold : 0xff4410, [Math.cos(a) * .74, Math.sin(a) * .74, 0], [.13, .13, .1]);
+        }
+        p.oval(0xff5e1a, [0, 0, .28], [.28, .28, .12], 0, 0, 18);
+        p.oval(0xfff48f, [0, 0, .34], [.19, .19, .1], 0, 0, 16);
+        break;
+      }
+      case 'nova': {
+        p.oval(0xff6b00, [0, 0, 0], [.54, .54, .54], 0, 0, 24);
+        p.oval(0xffe135, [0, 0, .08], [.44, .44, .44], 0, 0, 22);
+        p.add(new TorusGeometry(.76, .055, 8, 36), pink, [0, 0, 0], [.7, .3, 0]);
+        p.add(new TorusGeometry(.76, .05, 8, 36), aqua, [0, 0, 0], [-.7, .3, .5]);
+        for (let i = 0; i < 8; i++) {
+          const a = i * Math.PI / 4;
+          p.oval(gold, [Math.cos(a) * .68, Math.sin(a) * .68, 0], [.18, .08, .08], a);
+        }
+        break;
+      }
+      case 'chrono': {
+        p.oval(0x1b2468, [0, 0, 0], [.64, .64, .26], 0, 0, 26);
+        p.oval(0x88f7ff, [0, 0, .08], [.52, .52, .22], 0, 0, 24);
+        p.add(new TorusGeometry(.66, .08, 10, 36), gold, [0, 0, .06]);
+        tube(p, gold, .78, .12, .14);
+        ring(p, gold, .9, .14, .035);
+        p.oval(navy, [0, 0, .28], [.08, .08, .06]);
+        p.cord(navy, .045, [0, 0, .28], [0, .32, .28]);
+        p.cord(pink, .04, [0, 0, .28], [.24, -.12, .28]);
+        break;
+      }
+      case 'pulsar': {
+        p.oval(gold, [0, 0, 0], [.48, .48, .36], 0, 0, 26);
+        p.oval(0xfff9b8, [-.12, .14, .34], [.14, .09, .05], .45, 0, 14);
+        p.add(new TorusGeometry(.74, .06, 8, 36), 0x55ed1a, [0, 0, 0], [.45, -.35, 0]);
+        for (let i = 0; i < 5; i++) {
+          const a = i * Math.PI * 2 / 5 - Math.PI / 2;
+          p.oval(0xff8c00, [Math.cos(a) * .66, Math.sin(a) * .66, 0], [.24, .11, .1], a);
+          p.oval(0xfff6a8, [Math.cos(a) * .58, Math.sin(a) * .58, .09], [.13, .055, .05], a);
+        }
+        break;
+      }
+    }
+  });
+}
+
+function wingmanGeometry(): BufferGeometry {
+  return model('drone-ronron', p => {
+    p.oval(0x00b7c7, [0, 0, 0], [.52, .42, .44], 0, 0, 26);
+    p.oval(cream, [0, .21, 0], [.38, .22, .32], 0, 0, 22);
+    ring(p, gold, .22, .37, .034);
+    p.oval(navy, [0, -.03, .36], [.29, .17, .14], 0, 0, 18);
+    p.oval(aqua, [0, -.02, .45], [.2, .1, .07], 0, 0, 16);
+    for (const s of sides) {
+      const ear = new Shape();
+      ear.moveTo(s * .12, .32);
+      ear.lineTo(s * .34, .6);
+      ear.lineTo(s * .43, .24);
+      ear.closePath();
+      p.relief(gold, ear, [0, 0, -.06], .03, .12);
+      p.oval(navy, [s * .54, -.06, 0], [.14, .11, .18]);
+      p.oval(gold, [s * .54, .08, 0], [.09, .09, .09]);
+    }
+    ring(p, gold, -.28, .34, .045);
   });
 }
 
@@ -309,13 +468,15 @@ class Enemy extends Group {
   }
 }
 
-function pellet(kind: 'cannon' | 'spread' | 'rocket') {
+function pellet(kind: Exclude<Weapon, 'laser'>) {
   return model('tir-' + kind, p => {
     if (kind === 'rocket') return missile(p);
+    if (kind === 'boomerang') return chakramDisc(p, .62);
     const { light, core, shell } = paints[kind];
     p.oval(shell, [0, 0, 0], [.296, .349, .289], 0, 0, 14);
     p.oval(light, [0, .034, .101], [.258, .29, .249], 0, 0, 14);
     p.oval(core, [0, .058, .258], [.163, .197, .102]);
+    if (kind === 'tesla') p.add(new TorusGeometry(.38, .038, 6, 20), light, [0, 0, 0], [.8, .4, 0]);
     p.oval(white, [-.073, .139, .343], [.058, .095, .029], -.43);
   });
 }
@@ -323,6 +484,7 @@ function pellet(kind: 'cannon' | 'spread' | 'rocket') {
 class Projectile extends Group {
   private readonly streak: Mesh;
   private readonly halo: Mesh;
+  private readonly body?: Mesh;
   private readonly waves: Mesh[] = [];
 
   constructor(kind: Weapon) {
@@ -342,7 +504,8 @@ class Projectile extends Group {
         this.add(circle);
       }
     } else {
-      this.add(new Mesh(pellet(kind), enamel));
+      this.body = new Mesh(pellet(kind), enamel);
+      this.add(this.body);
     }
   }
 
@@ -372,11 +535,21 @@ class Projectile extends Group {
         ring.position.y = ((time * 3 + i / this.waves.length) % 1) * length;
         ring.scale.setScalar(width);
       }
+    } else if (kind === 'boomerang') {
+      this.position.set(x, y, .15);
+      this.rotation.z = 0;
+      if (this.body) this.body.rotation.set(.28, 0, -time * 16 + shot.id);
+      this.scale.setScalar(1.04 + (level - 1) * .08);
+      this.streak.visible = false;
+      this.halo.position.set(0, 0, -.25);
+      this.halo.scale.setScalar(2.35 + .18 * pulse);
     } else {
+      this.streak.visible = true;
       const rocket = kind === 'rocket';
       this.position.set(x, y, 0);
       this.rotation.z = Math.atan2(-shot.vx, shot.vy);
-      this.scale.setScalar((kind === 'spread' ? .81 : 1) + (level - 1) * .059);
+      const base = shot.wingman ? .68 : kind === 'spread' ? .81 : 1;
+      this.scale.setScalar(base + (level - 1) * .059);
       const tail = Math.hypot(shot.vx, shot.vy) * (rocket ? .1 : .067) + .16 * pulse;
       this.streak.scale.set(rocket ? .56 : .86, tail, 1);
       this.streak.position.set(0, (rocket ? -.426 : 0) - tail / 2, -.104);
@@ -398,7 +571,7 @@ class Mount extends Group {
   constructor(private kind: Weapon, side: number) {
     super();
     this.side = side;
-    this.tip = kind === 'laser' || kind === 'rocket' ? .96 : .695;
+    this.tip = kind === 'laser' || kind === 'rocket' ? .96 : kind === 'tesla' ? .84 : .695;
     this.barrel = new Mesh(weaponGeometry(kind), enamel);
     this.barrel.rotation.set(.19, 0, side * .196);
     this.arc = new Mesh(glow(kind, 'beam'), luminous);
@@ -410,7 +583,7 @@ class Mount extends Group {
     const scale = .511 + .043 * (level - 1);
     this.barrel.scale.setScalar(scale);
     const spread = this.kind === 'spread', laser = this.kind === 'laser';
-    const recoil = laser ? .05 + .04 * Math.sin(time * 112) : this.kind === 'rocket' ? .29 : spread ? .175 : .115;
+    const recoil = laser ? .05 + .04 * Math.sin(time * 112) : this.kind === 'rocket' || this.kind === 'boomerang' ? .27 : spread ? .175 : .115;
     this.barrel.position.set(this.side * (1.253 + (spread ? .13 * power : 0)), .389 - recoil * power, .063);
     this.barrel.rotation.z = this.side * (.196 + (spread ? .18 * power : 0));
     this.muzzle.visible = this.arc.visible = power > 0;
@@ -430,6 +603,7 @@ export class Arsenal {
   private readonly wings = new Group();
   private readonly mounts: Mount[] = [];
   private readonly magazine = new Group();
+  private readonly companion = new Group();
   private readonly enemies = new Map<number, Enemy>();
   private readonly bullets = new Map<number, Projectile>();
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -443,12 +617,19 @@ export class Arsenal {
   }[] = [];
 
   constructor(scene: Scene, ship: Group) {
-    scene.add(this.magazine);
+    const buddy = new Mesh(wingmanGeometry(), enamel);
+    const halo = new Mesh(glow('cannon', 'flare'), luminous);
+    halo.position.z = -.25;
+    halo.scale.setScalar(1.65);
+    this.companion.add(buddy, halo);
+    this.companion.visible = false;
+    scene.add(this.magazine, this.companion);
     ship.add(this.wings);
   }
 
   reset(): void {
     this.magazine.clear();
+    this.companion.visible = false;
     this.wrecks.length = 0;
     this.enemies.clear();
     this.bullets.clear();
@@ -513,6 +694,14 @@ export class Arsenal {
       }
       this.kick = 0;
     }
+    const hasWingman = s.modules.includes('wingman');
+    this.companion.visible = hasWingman;
+    if (hasWingman) {
+      const pos = wingmanPos(s);
+      const bob = quiet ? 0 : .12 * Math.sin(this.time * 6);
+      this.companion.position.set(pos.x, pos.y + bob, .2);
+      this.companion.rotation.set(.1, quiet ? 0 : .22 * Math.sin(this.time * 3.5), quiet ? 0 : -.14 * Math.cos(this.time * 4));
+    }
     for (const [id, entry] of this.enemies) {
       if (s.drones.some(d => d.id === id)) continue;
       this.magazine.remove(entry);
@@ -534,7 +723,7 @@ export class Arsenal {
       this.bullets.delete(id);
     }
     // Un tir à bout portant peut déjà avoir disparu au premier rendu.
-    const release = s.weapon === 'rocket' ? 4 : s.weapon === 'cannon' ? 12 : 7;
+    const release = s.weapon === 'rocket' || s.weapon === 'boomerang' ? 4 : s.weapon === 'cannon' || s.weapon === 'tesla' ? 12 : 7;
     this.kick = this.lastShot && s.nextShotTick > this.lastShot ? 1 : Math.max(0, this.kick - dt * release);
     this.lastShot = s.nextShotTick;
     for (const b of s.shots) {

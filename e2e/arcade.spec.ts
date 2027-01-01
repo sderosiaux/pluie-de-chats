@@ -289,3 +289,43 @@ test('un sauvetage au dernier instant reste lisible en mouvement réduit', async
   await page.clock.fastForward(600);
   await expect(reward).toHaveCount(0);
 });
+
+test('compose un build complet (arme, modules et noyau) et l’applique en vol', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('pluie-de-chats:armurerie', JSON.stringify({
+      coins: 160,
+      levels: { cannon: 1 },
+      active: 'cannon',
+    }));
+  });
+  await page.reload();
+  await page.locator('#shop-menu').click();
+  await expect(page.locator('#armory')).toBeVisible();
+
+  await page.locator('#item-tesla button').click();
+  await expect(page.locator('#build-bar')).toContainText('Arc Tesla');
+
+  await page.locator('#tab-modules').click();
+  await page.locator('#mod-magnet button').click();
+  await page.locator('#mod-overclock button').click();
+  await expect(page.locator('#mod-count')).toHaveText('2/2');
+  await expect(page.locator('#build-bar')).toContainText('Aimant stellaire');
+  await expect(page.locator('#build-bar')).toContainText('Surcharge ×8');
+
+  await page.locator('#tab-cores').click();
+  await page.locator('#core-pulsar button').click();
+  await expect(page.locator('#build-bar')).toContainText('Pulsar doré');
+
+  await page.locator('#launch').click();
+  await expect(page.locator('#stage')).toBeVisible();
+  await expect(page.locator('#lives')).toHaveAccessibleName('2 vies');
+  const state = await page.evaluate(() => window.__flight!()!);
+  expect(state).toMatchObject({
+    weapon: 'tesla',
+    weaponLevel: 1,
+    modules: ['magnet', 'overclock'],
+    core: 'pulsar',
+    lives: 2,
+    maxLives: 2,
+  });
+});

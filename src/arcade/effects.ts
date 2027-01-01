@@ -169,6 +169,7 @@ class Exhaust extends Mesh<PlaneGeometry, MeshBasicMaterial> {
 type Burst = {
   type: FlightEvent['type']; x: number; y: number; vx: number; vy: number;
   age: number; phase: number; power: number; electric?: boolean;
+  toX?: number; toY?: number; core?: 'nova' | 'chrono' | 'pulsar';
 };
 
 export class Effects {
@@ -193,6 +194,20 @@ export class Effects {
 
   onEvent(e: FlightEvent, delay: number): void {
     if (this.motion.matches || e.type === 'wave' || e.type === 'end' || e.type === 'miss') return;
+    if (e.type === 'arc') {
+      this.bursts.push({
+        type: 'arc', x: e.x, y: e.y, toX: e.toX, toY: e.toY,
+        vx: 0, vy: 0, phase: Math.random() * tau, power: 1, age: -delay, electric: true,
+      });
+      return;
+    }
+    if (e.type === 'shield' || e.type === 'transmute') {
+      this.bursts.push({
+        type: e.type, x: e.x, y: e.y, vx: 0, vy: 0,
+        phase: Math.random() * tau, power: 1.15, age: -delay,
+      });
+      return;
+    }
     const vx = 'vx' in e ? e.vx : 0, vy = 'vy' in e ? e.vy : 0;
     const speed = Math.hypot(vx, vy);
     const phase = Math.random() * tau;
@@ -211,8 +226,9 @@ export class Effects {
           phase: phase + side, power: .86, age: -delay - (side < 0 ? .08 : .18) });
       }
     }
-    this.bursts.push({ type: e.type, x: e.x, y: e.y, vx, vy, phase, power, electric,
-      age: e.type === 'nova' ? -NOVA_PULL : -delay });
+    const core = e.type === 'nova' ? (e.core ?? 'nova') : undefined;
+    const preDelay = e.type === 'nova' && core === 'nova' ? -NOVA_PULL : -delay;
+    this.bursts.push({ type: e.type, x: e.x, y: e.y, vx, vy, phase, power, electric, core, age: preDelay });
   }
 
   reset(): void {
@@ -234,8 +250,15 @@ export class Effects {
     if (s.invulnerable) {
       const pulse = Math.sin(s.invulnerable * .24);
       this.rings.put(s.ship.x, s.ship.y, -.7, pulse > 0 ? blue : snow, 2.15 + .18 * pulse);
+    } else if (s.shield) {
+      const breath = .08 * Math.sin(s.tick * .08);
+      this.rings.put(s.ship.x, s.ship.y, -.65, blue, 2.25 + breath);
     }
-    if (s.multiplier === 5) {
+    if (s.chronoTicks > 0) {
+      const pulse = .16 * Math.sin(s.tick * .15);
+      this.rings.put(s.ship.x, s.ship.y, -.75, violet, 3.1 + pulse);
+    }
+    if (s.multiplier >= 5) {
       for (const side of [-1, 1]) {
         for (let i = 0; i < 6; i++) {
           const t = (s.tick / 36 + i / 6) % 1;
@@ -264,6 +287,16 @@ export class Effects {
       }
       if (b.age < 0) {
         if (nova) this.pull(b);
+        continue;
+      }
+      if (b.type === 'arc') {
+        if (b.age >= .24) this.bursts.splice(i, 1);
+        else this.lightningArc(b);
+        continue;
+      }
+      if (b.type === 'shield' || b.type === 'transmute') {
+        if (b.age >= .5) this.bursts.splice(i, 1);
+        else this.alchemical(b);
         continue;
       }
       if (b.type === 'pop') this.bubblePop(b);
@@ -320,6 +353,39 @@ export class Effects {
         this.streaks.put(b.x - b.vx * .11, b.y - b.vy * .11, -.3, gold, .58,
           Math.hypot(b.vx, b.vy) * .22, Math.atan2(-b.vx, b.vy));
       }
+    }
+  }
+
+  private lightningArc({ x, y, toX = x, toY = y, age, phase }: Burst) {
+    const fade = 1 - age / .24;
+    const dx = toX - x, dy = toY - y;
+    const len = Math.max(.2, Math.hypot(dx, dy));
+    const nx = -dy / len, ny = dx / len;
+    const steps = 3;
+    let px = x, py = y;
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      const jag = i === steps ? 0 : .38 * Math.sin(phase + i * 3.1 + age * 55);
+      const qx = x + dx * u + nx * jag, qy = y + dy * u + ny * jag;
+      const sx = qx - px, sy = qy - py;
+      const slen = Math.hypot(sx, sy);
+      this.streaks.put((px + qx) / 2, (py + qy) / 2, .45, i % 2 ? snow : blue,
+        .42 * fade, slen * 1.18, Math.atan2(-sx, sy));
+      px = qx;
+      py = qy;
+    }
+    this.sparkles.put(toX, toY, .8, snow, .48 * fade);
+  }
+
+  private alchemical({ x, y, age, phase, type }: Burst) {
+    const fade = 1 - age / .5;
+    const goldMode = type === 'transmute';
+    const spread = 1.1 + 2.6 * (1 - Math.exp(-age * 10));
+    this.rings.put(x, y, .35, goldMode ? gold : blue, spread);
+    for (let i = 0; i < 10; i++) {
+      const a = phase + i * tau / 10;
+      this.sparkles.put(x + Math.cos(a) * spread * .9, y + Math.sin(a) * spread * .9, .8,
+        i % 2 ? snow : (goldMode ? gold : blue), .34 * fade, .44 * fade, a + age * 4);
     }
   }
 
@@ -397,7 +463,9 @@ export class Effects {
     }
   }
 
-  private celebrate({ x, y, age, phase, type, power, vx, vy }: Burst, nova: boolean): void {
+  private celebrate(b: Burst, nova: boolean): void {
+    let { x, y } = b;
+    const { age, phase, type, power, vx, vy } = b;
     const t = age / (nova ? 1.25 : 0.8), remain = 1 - t;
     const size = nova ? 5 : type === 'catch' ? power : 1.26;
     const drift = .034 * (1 - Math.exp(-age * 6));
@@ -406,10 +474,11 @@ export class Effects {
     const radius = size * (1 - Math.exp(-age * 6));
     const count = Math.ceil(this.detail * (nova ? 76 : 10 * size));
     if (nova) {
+      const chrono = b.core === 'chrono', pulsar = b.core === 'pulsar';
       if (age < .15) this.sparkles.put(x, y, 1.5, snow, 3 * (1 - age / .15));
-      this.rainbow.put(x, y, -1.7, snow, age * WAVE_SPEED);
-      this.rings.put(x, y, -1.5, snow, age * 56);
-      this.rings.put(x, y, -1.5, blue, age * 36);
+      if (!chrono && !pulsar) this.rainbow.put(x, y, -1.7, snow, age * WAVE_SPEED);
+      this.rings.put(x, y, -1.5, pulsar ? gold : snow, age * (chrono ? 38 : 56));
+      this.rings.put(x, y, -1.5, chrono ? violet : pulsar ? gold : blue, age * 34);
     } else if (age < 0.28) {
       this.rings.put(x, y, -1.5, type === 'star' ? gold : snow, 0.7 + radius * 1.9);
     }

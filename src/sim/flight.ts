@@ -1,10 +1,20 @@
 import { DT, TICK_HZ } from './constants';
 import { createRng } from './rng';
-import { updateShots } from './weapons';
+import { equip, launchPulsarBarrage, updateShots } from './weapons';
 import type { Shot, Weapon } from './weapons';
 
 export { equip } from './weapons';
 export type { Shot, Weapon } from './weapons';
+
+export type ModuleId = 'magnet' | 'dynamo' | 'aegis' | 'turbo' | 'wingman' | 'overclock';
+export type CoreId = 'nova' | 'chrono' | 'pulsar';
+
+export interface Loadout {
+  weapon: Weapon;
+  level: number;
+  modules?: readonly ModuleId[];
+  core?: CoreId;
+}
 
 export interface Point { x: number; y: number }
 interface Body extends Point { vx: number; vy: number }
@@ -39,6 +49,7 @@ export interface Drop extends Body {
   variant: number;
   bubble?: boolean;
   comet?: boolean;
+  transmuted?: boolean;
   spawnTick?: number;
   popGuard?: number;
   lastLaser?: number;
@@ -80,15 +91,18 @@ export interface Rescue extends Body {
 export type FlightEvent =
   | Rescue
   | (Body & { type: 'pop'; id: number })
-  | (Body & { type: 'graze'; id: number; charge: number })
+  | (Body & { type: 'graze'; id: number; charge: number; zapped?: boolean })
   | (Body & { type: 'impact'; id: number; weapon: Weapon | 'nova'; damage: number })
+  | (Point & { type: 'arc'; id: number; toX: number; toY: number })
+  | (Point & { type: 'shield'; savedCat: boolean; ready?: boolean })
+  | (Point & { type: 'transmute'; id: number })
   | (Body & {
       type: 'star' | 'bomb' | 'miss' | 'blast' | 'kill';
       id: number;
       points: number;
       variant: number;
     } & ({ damage: true; cause: DamageCause } | { damage: false; cause?: never }))
-  | (Point & { type: 'nova' })
+  | (Point & { type: 'nova'; core?: CoreId })
   | (Point & { type: 'ready' })
   | { type: 'wave'; wave: number; theme: WaveTheme }
   | { type: 'end' };
@@ -102,11 +116,18 @@ export interface Flight {
   shots: Shot[];
   weapon: Weapon;
   weaponLevel: number;
+  modules: ModuleId[];
+  core: CoreId;
+  shield: boolean;
+  shieldCharge: number;
+  chronoTicks: number;
+  nextWingmanTick: number;
   nextId: number;
   nextShotTick: number;
   kills: number;
   coins: number;
   tick: number;
+  skyTick: number;
   wave: number;
   theme: WaveTheme;
   wind: number;
@@ -121,6 +142,7 @@ export interface Flight {
   lastRescue?: { id: number; tick: number };
   charge: number;
   lives: number;
+  maxLives: number;
   lostLives: DamageCause[];
   invulnerable: number;
   ended: boolean;
@@ -138,8 +160,34 @@ const ROW_SIZE = 3;
 const COMET_HOVER_TICKS = 65;
 const COMET_HOVER_RATIO = 0.24;
 const COMET_DIVE_RATIO = 1.35;
+const AEGIS_RECHARGE = 12;
+const CHRONO_RATE = 0.28;
 const HIT_GRACE = Math.round(1.6 * TICK_HZ);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+const VALID_MODULES: readonly ModuleId[] = ['magnet', 'dynamo', 'aegis', 'turbo', 'wingman', 'overclock'];
+const VALID_CORES: readonly CoreId[] = ['nova', 'chrono', 'pulsar'];
+
+export function equipLoadout(s: Flight, loadout: Loadout, atStart = false): void {
+  equip(s, loadout.weapon, loadout.level);
+  const picked: ModuleId[] = [];
+  for (const m of loadout.modules ?? []) {
+    if (VALID_MODULES.includes(m) && !picked.includes(m) && picked.length < 2) picked.push(m);
+  }
+  s.modules = picked;
+  s.core = loadout.core && VALID_CORES.includes(loadout.core) ? loadout.core : 'nova';
+
+  const overclock = picked.includes('overclock');
+  s.maxLives = overclock ? 2 : 3;
+  if (atStart) {
+    s.lives = s.maxLives;
+    s.shield = picked.includes('aegis');
+    s.shieldCharge = 0;
+  } else {
+    s.lives = Math.min(s.lives, s.maxLives);
+    if (!picked.includes('aegis')) s.shield = false;
+  }
+}
 
 // Onde périodique C¹ sur [-1, 1] de période 1, purement polynomiale (sans Math.sin).
 function smoothWave(t: number): number {
@@ -155,6 +203,14 @@ function smoothWave(t: number): number {
 function smoothWaveSlope(t: number): number {
   const u = ((t % 1) + 1) % 1;
   return u < 0.5 ? 8 * (1 - 4 * u) : -8 * (1 - 4 * (u - 0.5));
+}
+
+export function wingmanPos(s: Flight): Point {
+  const edge = s.width / 2 - 1;
+  return {
+    x: clamp(s.ship.x + 2.05 * smoothWave(s.tick / 192), -edge, edge),
+    y: s.ship.y + 0.82,
+  };
 }
 
 const FIXED_THEMES: readonly WaveTheme[] = [
@@ -445,7 +501,7 @@ function slotX0(plan: RowPlan, slot: SlotPlan, edge: number): number {
   }
 }
 
-function placeRowDrop(d: Drop, plan: RowPlan, slotIndex: number, width: number, elapsed: number): void {
+function placeRowDrop(d: Drop, plan: RowPlan, slotIndex: number, width: number, elapsed: number, rate = 1): void {
   const edge = width / 2 - 1.25;
   let xMin = Infinity, xMax = -Infinity;
   let x0 = 0;
@@ -476,7 +532,7 @@ function placeRowDrop(d: Drop, plan: RowPlan, slotIndex: number, width: number, 
   const lo = -edge - xMin;
   const hi = edge - xMax;
   const u = (plan.y0 - y) / (2 * ENTRY);
-  const duDt = -vy / (2 * ENTRY);
+  const duDt = (-vy * rate) / (2 * ENTRY);
 
   if (plan.sway) {
     const mid = (lo + hi) / 2;
@@ -497,7 +553,7 @@ function placeRowDrop(d: Drop, plan: RowPlan, slotIndex: number, width: number, 
     d.vx = drift * duDt;
   }
   d.y = y;
-  d.vy = vy;
+  d.vy = vy * rate;
 }
 
 function nextRowDelayTicks(plan: RowPlan): number {
@@ -510,8 +566,9 @@ function nextRowDelayTicks(plan: RowPlan): number {
   return COMET_HOVER_TICKS + Math.round((distance - hoverDist) * TICK_HZ / diveSpeed);
 }
 
-function buildRow(s: Flight, row: number, spawnTick: number): { drops: Drop[]; plan: RowPlan } {
+function buildRow(s: Flight, row: number, spawnSkyTick: number): { drops: Drop[]; plan: RowPlan } {
   const plan = getRowPlan(s.seed, row);
+  const rate = s.chronoTicks > 0 ? CHRONO_RATE : 1;
   const drops: Drop[] = [];
   for (let i = 0; i < plan.slots.length; i++) {
     const slot = plan.slots[i];
@@ -519,12 +576,12 @@ function buildRow(s: Flight, row: number, spawnTick: number): { drops: Drop[]; p
       id: row * ROW_SIZE + i + 1,
       kind: slot.kind,
       variant: slot.kind === 'cat' ? slot.variant : 0,
-      x: 0, y: plan.y0, vx: 0, vy: -plan.speed,
-      spawnTick,
+      x: 0, y: plan.y0, vx: 0, vy: -plan.speed * rate,
+      spawnTick: spawnSkyTick,
     };
     if (slot.bubble) drop.bubble = true;
     if (slot.comet) drop.comet = true;
-    placeRowDrop(drop, plan, i, s.width, 0);
+    placeRowDrop(drop, plan, i, s.width, 0, rate);
     drops.push(drop);
   }
   return { drops, plan };
@@ -542,9 +599,9 @@ function spawnRow(s: Flight): void {
   }
   reinforce(s, s.row % ROWS_PER_WAVE);
   const row = s.row++;
-  const { drops, plan } = buildRow(s, row, s.tick);
+  const { drops, plan } = buildRow(s, row, s.skyTick);
   s.drops.push(...drops);
-  s.nextRowTick = s.tick + nextRowDelayTicks(plan);
+  s.nextRowTick = s.skyTick + nextRowDelayTicks(plan);
 }
 
 export function resizeFlight(s: Flight, width: number): void {
@@ -560,10 +617,11 @@ export function resizeFlight(s: Flight, width: number): void {
     drone.vx = Math.sign(drone.vx) * patrolSpeed(width, drone.boss, role);
   }
   s.width = width;
+  const rate = s.chronoTicks > 0 ? CHRONO_RATE : 1;
   for (const d of s.drops) {
     if (d.skimming) d.skimming = false;
     if (d.id < 0 || d.spawnTick === undefined) {
-      // Les projectiles des drones suivent une balistique libre, sans rangée.
+      // Les projectiles des drones ou cibles aimantées suivent une balistique libre.
       d.x *= ratio;
       d.vx *= ratio;
       continue;
@@ -571,7 +629,7 @@ export function resizeFlight(s: Flight, width: number): void {
     const row = Math.floor((d.id - 1) / ROW_SIZE);
     const slot = (d.id - 1) % ROW_SIZE;
     const plan = getRowPlan(s.seed, row);
-    placeRowDrop(d, plan, slot, s.width, s.tick - d.spawnTick);
+    placeRowDrop(d, plan, slot, s.width, s.skyTick - d.spawnTick, rate);
   }
 }
 
@@ -580,10 +638,12 @@ export function createFlight(width: number, seed: number): Flight {
   const s: Flight = {
     width, seed, ship: { x: 0, y: -6.5, vx: 0, vy: 0 }, drops: [],
     drones: [], shots: [], weapon: 'cannon', weaponLevel: 1,
+    modules: [], core: 'nova', shield: false, shieldCharge: 0, chronoTicks: 0,
+    nextWingmanTick: Math.round(0.45 * TICK_HZ),
     nextId: 1, nextShotTick: Math.round(0.36 * TICK_HZ), kills: 0, coins: 0,
-    tick: 0, wave: 1, theme, wind: windOf(1, theme, seed), row: 0, nextRowTick: 0,
+    tick: 0, skyTick: 0, wave: 1, theme, wind: windOf(1, theme, seed), row: 0, nextRowTick: 0,
     score: 0, caught: 0, missed: 0, combo: 0, bestCombo: 0, multiplier: 1,
-    charge: 0, lives: 3, lostLives: [], invulnerable: 0, ended: false, events: [],
+    charge: 0, lives: 3, maxLives: 3, lostLives: [], invulnerable: 0, ended: false, events: [],
   };
   // Pas d'écran vide au départ, le premier chat descend droit sur le pilote.
   for (let i = 0; i < 3; i++) spawnRow(s);
@@ -597,9 +657,9 @@ export function clampTarget(s: Flight, x: number, y: number): Point {
 
 // Un démarrage en quatre ticks, un freinage plus court. Le pointeur reste
 // une butée, même en plein virage ou quand le doigt s'arrête brusquement.
-function steer(p: number, v: number, goal: number, speed: number, stop?: number): number {
+function steer(p: number, v: number, goal: number, speed: number, stop?: number, boost = 1): number {
   const braking = goal * v < 0 || Math.abs(goal) < Math.abs(v);
-  const step = speed * (braking ? .62 : .25);
+  const step = speed * (braking ? .62 : .25 * boost);
   const move = (v + clamp(goal - v, -step, step)) * DT;
   if (stop !== undefined && (stop - p) * move >= 0 && Math.abs(move) >= Math.abs(stop - p)) return stop;
   return p + move;
@@ -607,34 +667,47 @@ function steer(p: number, v: number, goal: number, speed: number, stop?: number)
 
 function fly(s: Flight, input: FlightInput): void {
   const { ship } = s;
-  const horizontal = speedX(s.width);
+  const turbo = s.modules.includes('turbo');
+  const mult = turbo ? 1.24 : 1;
+  const horizontal = speedX(s.width) * mult;
+  const vertical = SPEED_Y * mult;
   let dx = input.dx ?? 0, dy = input.dy ?? 0;
   const target = !dx && !dy && input.target ? clampTarget(s, input.target.x, input.target.y) : undefined;
   if (target) {
     dx = (target.x - ship.x) / (horizontal * DT);
-    dy = (target.y - ship.y) / (SPEED_Y * DT);
+    dy = (target.y - ship.y) / (vertical * DT);
   }
   const length = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+  const boost = turbo ? 1.3 : 1;
   const { x, y } = clampTarget(s,
-    steer(ship.x, ship.vx, horizontal * dx / length, horizontal, target?.x),
-    steer(ship.y, ship.vy, SPEED_Y * dy / length, SPEED_Y, target?.y));
+    steer(ship.x, ship.vx, horizontal * dx / length, horizontal, target?.x, boost),
+    steer(ship.y, ship.vy, vertical * dy / length, vertical, target?.y, boost));
   ship.vx = (x - ship.x) / DT;
   ship.vy = (y - ship.y) / DT;
   ship.x = x;
   ship.y = y;
 }
 
-function separation(ship: Point, drop: Drop): number {
+function separation(s: Flight, drop: Drop): number {
   // Les bouts d'ailes attrapent les chats mais ne déclenchent ni bombes ni orbes.
   const hazard = drop.kind === 'bomb' || drop.kind === 'storm';
-  const dx = (drop.x - ship.x) / (hazard ? 1.55 : 2.35);
-  const dy = (drop.y - ship.y) / (hazard ? 1.05 : 1.55);
+  const turbo = !hazard && s.modules.includes('turbo');
+  const dx = (drop.x - s.ship.x) / (hazard ? 1.55 : turbo ? 2.82 : 2.35);
+  const dy = (drop.y - s.ship.y) / (hazard ? 1.05 : turbo ? 1.82 : 1.55);
   return dx * dx + dy * dy;
 }
 
 function loseCombo(s: Flight, source: Drop | Drone): void {
   const { id, x, y, vx, vy } = source;
   const miss = 'kind' in source && source.kind === 'cat';
+  if (s.invulnerable === 0 && s.shield) {
+    s.shield = false;
+    s.shieldCharge = 0;
+    s.invulnerable = Math.round(0.85 * TICK_HZ);
+    s.events.push({ type: 'shield', x: miss ? s.ship.x : x, y: miss ? s.ship.y : y, savedCat: miss });
+    if (miss) collect(s, source, false);
+    return;
+  }
   const storm = 'kind' in source && source.kind === 'storm';
   const variant = 'variant' in source ? (storm ? 3 : source.variant) : Number(source.boss);
   const event = { type: miss ? 'miss' : 'bomb', id, x, y, variant, points: 0,
@@ -657,47 +730,81 @@ function loseCombo(s: Flight, source: Drop | Drone): void {
 const POINTS = { cat: 100, star: 250, bomb: 50, storm: 100 };
 const COINS = { cat: 1, star: 3, bomb: 2, storm: 2 };
 
-function charge(s: Flight, amount: number): void {
+export function addCharge(s: Flight, amount: number): void {
   if (s.charge >= 100) return;
   s.charge = Math.min(100, s.charge + amount);
   if (s.charge === 100) s.events.push({ type: 'ready', x: s.ship.x, y: s.ship.y });
 }
 
 // Attendre la sortie de la zone pour ne jamais récompenser l'entrée dans un danger.
-function skim(s: Flight, d: Drop, gap: number): void {
+function skim(s: Flight, d: Drop, gap: number): boolean {
   if (d.grazed || s.invulnerable) {
     d.skimming = false;
-    return;
+    return false;
   }
+  const dynamo = s.modules.includes('dynamo');
   const storm = d.kind === 'storm';
-  const zone = storm ? 1.38 * 1.38 : 1.3 * 1.3;
-  if (gap <= zone) d.skimming = true;
-  else if (d.skimming) {
-    d.grazed = true;
-    const amount = Math.min(storm ? 8 : 5, 100 - s.charge);
-    s.events.push({ type: 'graze', id: d.id, x: d.x, y: d.y,
-      vx: d.vx - s.ship.vx, vy: d.vy - s.ship.vy, charge: amount });
-    charge(s, amount);
+  const radius = (storm ? 1.38 : 1.3) * (dynamo ? 1.24 : 1);
+  if (gap <= radius * radius) {
+    d.skimming = true;
+    return false;
   }
+  if (!d.skimming) return false;
+  d.grazed = true;
+  const gain = (storm ? 8 : 5) * (dynamo ? 2 : 1);
+  const amount = Math.min(gain, 100 - s.charge);
+  s.events.push({ type: 'graze', id: d.id, x: d.x, y: d.y,
+    vx: d.vx - s.ship.vx, vy: d.vy - s.ship.vy, charge: amount, zapped: dynamo });
+  addCharge(s, amount);
+  if (dynamo) {
+    if (storm) {
+      s.score += 100 * s.multiplier;
+    } else {
+      // La bobine voltaïque foudroie la bombe tout juste frôlée.
+      s.events.push({ type: 'arc', id: d.id, x: s.ship.x, y: s.ship.y, toX: d.x, toY: d.y });
+      const points = 100 * s.multiplier;
+      s.score += points;
+      s.coins += COINS.bomb + (s.modules.includes('overclock') ? 1 : 0);
+      s.events.push({ type: 'blast', id: d.id, x: d.x, y: d.y, vx: d.vx, vy: d.vy, variant: 3, points, damage: false });
+      return true;
+    }
+  }
+  return false;
 }
 
 function collect(s: Flight, d: Drop, nova: boolean): void {
   const { id, x, y } = d;
   const cat = d.kind === 'cat';
   const storm = d.kind === 'storm';
-  const bubbled = cat && !nova && !d.shot && !!d.bubble;
+  const byShip = !nova && !d.shot;
+  const bubbled = cat && byShip && !!d.bubble;
   const comet = cat && !!d.comet;
+  const overclock = s.modules.includes('overclock');
+  const turbo = s.modules.includes('turbo');
+  const magnet = s.modules.includes('magnet');
   const previous = s.multiplier;
   if (cat) {
     s.caught++;
     s.combo++;
     s.bestCombo = Math.max(s.bestCombo, s.combo);
-    s.multiplier = Math.min(5, 1 + Math.floor(s.combo / 5));
+    const maxMult = overclock ? 8 : 5;
+    s.multiplier = Math.min(maxMult, 1 + Math.floor(s.combo / 5));
+    if (s.modules.includes('aegis') && !s.shield) {
+      s.shieldCharge++;
+      if (s.shieldCharge >= AEGIS_RECHARGE) {
+        s.shield = true;
+        s.shieldCharge = 0;
+        s.events.push({ type: 'shield', x: s.ship.x, y: s.ship.y, savedCat: false, ready: true });
+      }
+    }
   }
   const type = cat ? 'catch' : d.kind === 'star' ? 'star' : 'blast';
   const reward = type !== 'blast' || nova || !!d.shot;
-  const basePoints = comet ? 250 : bubbled ? 200 : POINTS[d.kind];
-  const baseCoins = comet ? 3 : bubbled ? 2 : COINS[d.kind];
+  let basePoints = comet ? 250 : bubbled ? 200 : POINTS[d.kind];
+  if (cat && byShip && turbo) basePoints = Math.round(basePoints * 1.5);
+  let baseCoins = comet ? 3 : bubbled ? 2 : COINS[d.kind];
+  if (d.kind === 'star' && magnet) baseCoins += 2;
+  if (reward && overclock) baseCoins += 1;
   const points = reward ? basePoints * s.multiplier : 0;
   if (reward) s.coins += baseCoins;
   s.score += points;
@@ -724,8 +831,31 @@ function collect(s: Flight, d: Drop, nova: boolean): void {
   }
   if (!nova && type !== 'blast') {
     const shotCharge = s.wave <= 8 ? 10 : Math.max(5, 11 - Math.floor(s.wave / 3));
-    const gain = !cat ? 30 : bubbled ? 20 : comet ? 18 : d.shot ? shotCharge : 10;
-    charge(s, gain);
+    let gain = !cat ? (d.transmuted ? 10 : 30) : bubbled ? 20 : comet ? 18 : d.shot ? shotCharge : 10;
+    if (cat && byShip && turbo) gain += 4;
+    addCharge(s, gain);
+  }
+}
+
+function attractDrops(s: Flight): void {
+  const magnet = s.modules.includes('magnet');
+  const chrono = s.chronoTicks > 0;
+  if (!magnet && !chrono) return;
+  const radius = magnet ? 4.8 : 3.7;
+  const rSq = radius * radius;
+  const pullSpeed = magnet ? 12.5 : 9.5;
+  for (const d of s.drops) {
+    if (d.kind !== 'cat' && d.kind !== 'star') continue;
+    if (d.y > 8.5) continue;
+    const dx = s.ship.x - d.x, dy = s.ship.y - d.y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq > rSq || distSq < 0.01) continue;
+    // Détache l'objet de sa rangée pour l'aspirer en douceur vers les ailes.
+    d.spawnTick = undefined;
+    const dist = Math.sqrt(distSq);
+    const strength = pullSpeed * (1 - dist / (radius * 1.35));
+    d.vx = dx / dist * strength + s.ship.vx * 0.25;
+    d.vy = dy / dist * strength + Math.min(0, d.vy * 0.35);
   }
 }
 
@@ -797,10 +927,10 @@ function reinforce(s: Flight, beat: number): void {
   }
 }
 
-function advanceDrones(s: Flight, nova: boolean): void {
+function advanceDrones(s: Flight, fullNova: boolean, skyRate: number): void {
   for (const d of s.drones) {
     if (d.hit > 0) d.hit--;
-    if (nova) {
+    if (fullNova) {
       // Les premiers boss cèdent en deux supernovas ; les boss d'élite exigent aussi le combat.
       const damage = d.boss ? Math.min(12, Math.ceil(d.maxHp / 2)) : d.hp;
       d.hp -= damage;
@@ -811,10 +941,10 @@ function advanceDrones(s: Flight, nova: boolean): void {
       d.hit = 12;
       d.fireIn = Math.max(d.fireIn, TICK_HZ);
     }
-    d.age++;
+    d.age += skyRate;
     const role = d.role ?? (d.boss ? 'baron' : 'scout');
     const edge = patrolEdge(s.width, d.boss);
-    d.x += d.vx * DT;
+    d.x += d.vx * DT * skyRate;
     if (Math.abs(d.x) > edge) {
       d.x = Math.sign(d.x) * edge;
       d.vx *= -1;
@@ -828,9 +958,9 @@ function advanceDrones(s: Flight, nova: boolean): void {
       const climb = role === 'diver' ? 2.5 : role === 'volt' ? 2.1 : role === 'twins' ? 1.6 : 1.2;
       if (d.y <= low) d.vy = climb;
       if (d.y >= high && d.vy > 0) d.vy = -climb;
-      d.fireIn--;
+      d.fireIn -= skyRate;
     }
-    d.y += d.vy * DT;
+    d.y += d.vy * DT * skyRate;
   }
 }
 
@@ -898,7 +1028,8 @@ function fireDrone(s: Flight, d: Drone): void {
   d.fireIn = Math.round(TICK_HZ * Math.max(0.72, baseDelay - s.wave * 0.05));
 }
 
-function resolveDrones(s: Flight, nova: boolean): void {
+function resolveDrones(s: Flight, fullNova: boolean): void {
+  const overclock = s.modules.includes('overclock');
   let keep = 0;
   for (const d of s.drones) {
     if (s.lives === 0) {
@@ -909,7 +1040,7 @@ function resolveDrones(s: Flight, nova: boolean): void {
       const twin = d.role === 'twins';
       const points = (d.boss ? (twin ? 1000 : 1500) : d.role === 'bomber' ? 450 : 300) * s.multiplier;
       s.score += points;
-      s.coins += d.boss ? (twin ? 15 : 20) : d.role === 'bomber' ? 7 : 5;
+      s.coins += (d.boss ? (twin ? 15 : 20) : d.role === 'bomber' ? 7 : 5) + (overclock ? 1 : 0);
       s.kills++;
       s.events.push({
         type: 'kill', id: d.id, variant: Number(d.boss), x: d.x, y: d.y,
@@ -921,7 +1052,7 @@ function resolveDrones(s: Flight, nova: boolean): void {
     const scale = d.role === 'twins' ? 0.84 : 1;
     const dx = (s.ship.x - d.x) / ((d.boss ? 3 : 1.9) * scale);
     const dy = (s.ship.y - d.y) / ((d.boss ? 1.9 : 1.2) * scale);
-    if (!nova && !s.invulnerable && dx * dx + dy * dy < 1) {
+    if (!fullNova && !s.invulnerable && dx * dx + dy * dy < 1) {
       loseCombo(s, d);
       if (!d.boss) continue;
     }
@@ -935,53 +1066,90 @@ export function stepFlight(s: Flight, input: FlightInput = {}): void {
   if (s.ended) return;
   if (s.invulnerable > 0) s.invulnerable--;
   fly(s, input);
-  // Priorité au sauvetage, même au tout dernier tick avant l'impact ou la sortie.
-  const nova = !!input.nova && s.charge === 100 && (s.drops.length > 0 || s.drones.length > 0);
-  if (nova) {
+
+  // Priorité au déclenchement spécial, même au tout dernier tick avant l'impact ou la sortie.
+  const triggerSpecial = !!input.nova && s.charge === 100 && (s.drops.length > 0 || s.drones.length > 0);
+  const fullNova = triggerSpecial && s.core === 'nova';
+  const chronoBurst = triggerSpecial && s.core === 'chrono';
+  const pulsarBurst = triggerSpecial && s.core === 'pulsar';
+
+  if (triggerSpecial) {
     s.charge = 0;
-    s.events.push({ type: 'nova', x: s.ship.x, y: s.ship.y });
+    if (s.core === 'nova') s.events.push({ type: 'nova', x: s.ship.x, y: s.ship.y });
+    else s.events.push({ type: 'nova', core: s.core, x: s.ship.x, y: s.ship.y });
   }
-  advanceDrones(s, nova);
-  if (!nova) {
-    const nextTick = s.tick + 1;
+  if (chronoBurst) {
+    s.chronoTicks = Math.round(4.5 * TICK_HZ);
+    s.nextShotTick = Math.min(s.nextShotTick, s.tick);
+  } else if (s.chronoTicks > 0) {
+    s.chronoTicks--;
+  }
+  if (pulsarBurst) {
+    for (const d of s.drops) {
+      if ((d.kind === 'bomb' || d.kind === 'storm') && d.y <= 10.2) {
+        d.kind = 'star';
+        d.transmuted = true;
+        d.bubble = false;
+        d.skimming = false;
+        d.grazed = false;
+        d.spawnTick = undefined;
+        d.vx = 0;
+        d.vy = -3.2;
+        s.events.push({ type: 'transmute', id: d.id, x: d.x, y: d.y });
+      }
+    }
+    launchPulsarBarrage(s);
+  }
+
+  const skyRate = s.chronoTicks > 0 ? CHRONO_RATE : 1;
+  advanceDrones(s, fullNova, skyRate);
+
+  if (!fullNova) {
+    const nextSkyTick = s.skyTick + skyRate;
+    attractDrops(s);
     for (const d of s.drops) {
       if (d.popGuard && d.popGuard > 0) d.popGuard--;
       if (d.id > 0 && d.spawnTick !== undefined) {
         const row = Math.floor((d.id - 1) / ROW_SIZE);
         const slot = (d.id - 1) % ROW_SIZE;
-        placeRowDrop(d, getRowPlan(s.seed, row), slot, s.width, nextTick - d.spawnTick);
+        placeRowDrop(d, getRowPlan(s.seed, row), slot, s.width, nextSkyTick - d.spawnTick, skyRate);
       } else {
-        d.x += d.vx * DT;
-        d.y += d.vy * DT;
+        const stepRate = d.id < 0 ? skyRate : 1;
+        d.x += d.vx * DT * stepRate;
+        d.y += d.vy * DT * stepRate;
       }
     }
     updateShots(s);
   }
+
   let keep = 0;
   for (const d of s.drops) {
+    const urgentRescue = (chronoBurst && d.kind === 'cat' && d.y < -6.8) ||
+      (pulsarBurst && d.kind === 'cat' && (d.y < -6.5 || (d.x - s.ship.x) * (d.x - s.ship.x) + (d.y - s.ship.y) * (d.y - s.ship.y) <= 5.5 * 5.5));
     if (s.lives === 0) {
       s.drops[keep++] = d;
-    } else if (nova || d.shot) {
-      collect(s, d, nova);
+    } else if (fullNova || urgentRescue || d.shot) {
+      collect(s, d, fullNova || urgentRescue);
     } else if (d.y < EXIT || Math.abs(d.x) > s.width / 2 + 1) {
       if (d.kind === 'cat') loseCombo(s, d);
     } else {
-      const gap = separation(s.ship, d);
+      const gap = separation(s, d);
       const hazard = d.kind === 'bomb' || d.kind === 'storm';
       if (gap > 1) {
-        if (hazard) skim(s, d, gap);
-        s.drops[keep++] = d;
+        const zapped = hazard && skim(s, d, gap);
+        if (!zapped) s.drops[keep++] = d;
       } else if (hazard && s.invulnerable === 0) loseCombo(s, d);
       else collect(s, d, false);
     }
   }
   s.drops.length = keep;
-  resolveDrones(s, nova);
+  resolveDrones(s, fullNova);
   s.tick++;
+  s.skyTick += skyRate;
   if (s.lives === 0) {
     s.ended = true;
     s.events.push({ type: 'end' });
-  } else if (s.tick >= s.nextRowTick) {
+  } else if (s.skyTick >= s.nextRowTick) {
     spawnRow(s);
   }
 }

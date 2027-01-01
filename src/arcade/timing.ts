@@ -34,6 +34,10 @@ export class FlightClock {
     if (e.type === 'ready' && teaching) this.lesson = Math.round(2.5 * .42 * TICK_HZ);
     if (e.type === 'nova') {
       this.lesson = 0;
+      if (e.core && e.core !== 'nova') {
+        this.slowTicks = Math.max(8, this.slowTicks);
+        return .065;
+      }
       this.slowTicks = 17;
       return NOVA_PULL;
     }

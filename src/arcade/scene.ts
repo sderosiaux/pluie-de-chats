@@ -151,13 +151,21 @@ export class SkyScene {
 
   events(events: FlightEvent[]): void {
     if (reduced.matches) return;
-    const nova = events.find(e => e.type === 'nova');
+    const nova = events.find((e): e is Extract<FlightEvent, { type: 'nova' }> =>
+      e.type === 'nova' && (!e.core || e.core === 'nova'));
     for (const e of events) {
       // La simulation sauve tout au même tick. La lumière, elle, se propage
       // à partir du lieu du déclenchement, même si le pilote s'est déplacé.
       const delay = nova && 'x' in e ? NOVA_PULL + Math.hypot(e.x - nova.x, e.y - nova.y) / WAVE_SPEED : 0;
       this.fx.onEvent(e, delay);
       this.arsenal.event(e, delay);
+      if (e.type === 'transmute') {
+        const old = this.figures.get(e.id);
+        if (old) {
+          this.scene.remove(old);
+          this.figures.delete(e.id);
+        }
+      }
       if (e.type === 'catch') {
         const cat = this.figures.get(e.id);
         if (!(cat instanceof Kitten)) continue;
@@ -184,7 +192,7 @@ export class SkyScene {
         this.jolt = .28;
         this.direction = Math.atan2(e.vy, e.vx);
       }
-      if (e.type === 'nova') {
+      if (e.type === 'nova' && (!e.core || e.core === 'nova')) {
         this.novaAge = 0;
         this.flash.position.set(e.x, e.y, -.5);
       }

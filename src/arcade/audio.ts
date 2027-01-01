@@ -241,8 +241,15 @@ export function playShot(weapon: Weapon, pan: number, level: number): void {
           volume: .38, delay: side < 0 ? 0 : .018 });
       }
       break;
+    case 'tesla':
+      playSound('click', { group, pan, rate: 2.08 * pitch, volume: .38 });
+      playSound('star', { group: 'spark', pan, rate: 1.92 * pitch, volume: .16, delay: .015 });
+      break;
     case 'laser':
       playSound('ready', { group, pan, rate: 1.72 * pitch, volume: .22 });
+      break;
+    case 'boomerang':
+      playSound('ready', { group, pan, rate: 1.18 * pitch, volume: .24 });
       break;
     case 'rocket':
       playSound('bomb', { group, pan, rate: 1.75 * pitch, volume: .12 });
@@ -272,7 +279,17 @@ function supernova() {
 }
 
 export function soundEvents(events: FlightEvent[], width: number) {
-  if (events.some(e => e.type === 'nova')) return supernova();
+  const novaEvent = events.find(e => e.type === 'nova');
+  if (novaEvent && (!novaEvent.core || novaEvent.core === 'nova')) return supernova();
+  if (novaEvent?.core === 'chrono') {
+    playSound('ready', { group: 'chrono1', rate: .82, volume: .75 });
+    playSound('star', { group: 'chrono2', rate: 1.5, volume: .5, delay: .08 });
+  } else if (novaEvent?.core === 'pulsar') {
+    playSound('nova', { group: 'pulsar1', rate: 1.32, volume: .65 });
+    for (const [i, r] of [1, 1.25, 1.5].entries()) {
+      playSound('star', { group: 'pulsar-chime' + i, rate: r, volume: .42, delay: .05 + i * .06 });
+    }
+  }
   for (const e of events) {
     if (!('x' in e)) continue;
     const pan = 1.25 * e.x / width;
@@ -296,6 +313,12 @@ export function soundEvents(events: FlightEvent[], width: number) {
         }
         break;
       }
+      case 'arc':
+        playSound('click', { group: 'arc', rate: 2.25 * variation, volume: .26, pan });
+        break;
+      case 'shield':
+        playSound(e.ready ? 'ready' : 'star', { group: 'shield', rate: e.ready ? 1.3 : .88, volume: .62, pan });
+        break;
       case 'pop':
         playSound('click', { group: 'pop', rate: 2.15 * variation, volume: .42, pan });
         playSound('star', { group: 'pop-chime', rate: 1.85 * variation, volume: .26, pan, delay: .02 });
